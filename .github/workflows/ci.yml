@@ -81,3 +81,37 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Authorization, unit, batch, live integration, and preset suites
         run: node scripts/test-installed-runtime.mjs --modules "$GITHUB_WORKSPACE/test/host-locks/0.2.3-alpha.2/node_modules" --candidate-version 0.2.3-alpha.2
+
+  rc1:
+    name: stock Harness 0.3.0-rc.1 — locked host closure
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The published rc.1 host no longer ships the old executor package, so it
+      # is installed from @deepseek-ai/dsh instead of the rc.1–rc.5 matrix pins.
+      - uses: actions/checkout@v5
+        with:
+          # Tags are needed to probe the latest source tag separately from HEAD.
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.22.3
+          cache: npm
+          cache-dependency-path: test/host-locks/0.3.0-rc.1/package-lock.json
+      - name: Install the exact unmodified host dependency closure
+        working-directory: test/host-locks/0.3.0-rc.1
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Authorization, unit, batch, live integration, and preset suites
+        run: node scripts/test-installed-runtime.mjs --modules "$GITHUB_WORKSPACE/test/host-locks/0.3.0-rc.1/node_modules" --candidate-version 0.3.0-rc.1
+      - name: Probe the current checkout and the latest source tag separately
+        run: |
+          node scripts/probe-entrypoints.mjs \
+            --repo "$GITHUB_WORKSPACE" \
+            --modules "$GITHUB_WORKSPACE/test/host-locks/0.3.0-rc.1/node_modules" \
+            --output "$RUNNER_TEMP/entrypoints-rc1.json"
+      - name: Upload entrypoint evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: entrypoints-rc1
+          path: ${{ runner.temp }}/entrypoints-rc1.json
+          retention-days: 30

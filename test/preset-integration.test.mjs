@@ -5,7 +5,7 @@
  * credentials service, or user configuration is loaded.
  */
 import test, { after } from "node:test";
-import { HostAssemblyError, disposeComposition, inertHost, loadDeepSeekAuth, startActivation, directCatalog, releaseLeakedFixtureListeners, reportHostAssemblyFailure, skipIfHostUnassembled, trackFixtureListener } from "./runtime-fixture.mjs";
+import { stockComposition, HostAssemblyError, disposeComposition, inertHost, loadDeepSeekAuth, startActivation, directCatalog, releaseLeakedFixtureListeners, reportHostAssemblyFailure, skipIfHostUnassembled, trackFixtureListener } from "./runtime-fixture.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -17,6 +17,8 @@ import BasicCompactionEngine from "@deepseek-ai/dsh-compaction-basic";
 
 const PROVIDER = "deepseek-official";
 const MODEL = "deepseek-flash";
+// Give the real engine a dedicated test route. Its prompt text varies across host versions.
+const SUMMARY_MODEL = "test-checkpoint";
 const PRESET = "isolated-test-preset";
 const TEST_KEY_ENV = "DSH_PRESET_TEST_FAKE_API_KEY";
 process.env[TEST_KEY_ENV] = "loopback-only-test-key";
@@ -73,7 +75,7 @@ function fakeMessagesServer() {
 		request.on("end", () => {
 			const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 			const lastInput = JSON.stringify(body.messages.at(-1));
-			const summarizing = lastInput.includes("acting as a compaction engine");
+			const summarizing = body.model === SUMMARY_MODEL;
 			const received = { url: request.url, body, summarizing };
 			requests.push(received);
 			const gate = gates.find((entry) => !summarizing && !entry.received && lastInput.includes(entry.marker));
@@ -147,23 +149,25 @@ async function boot(baseURL, storageRoot, { plugin, auto, subagentConfig = {}, p
 		ctx.loader.builtins.group = Group;
 		stage = "import @deepseek-ai/dsh-deepseek-auth";
 		const deepSeekAuth = hostModules["dsh-deepseek-auth"] ?? await loadDeepSeekAuth();
+		const { tools, sessions, providers } = stockComposition();
 		const rows = [
 			["cordis-plugin-timer", {}],
 			["dsh-llm", {}],
 			...(deepSeekAuth ? [["dsh-deepseek-auth", {}]] : []),
-			["dsh-llm-deepseek-api-key", { baseURL, apiKeyEnv: TEST_KEY_ENV, models: [{ id: MODEL, contextWindow: auto ? 4000 : 200000 }] }],
+			["dsh-llm-deepseek-api-key", { baseURL, apiKeyEnv: TEST_KEY_ENV, models: [MODEL, SUMMARY_MODEL].map(id => ({ id, contextWindow: auto ? 4000 : 200000 })) }],
 			["dsh-system-prompt", { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: "You are a test worker." }],
 			["dsh-tools", {}],
-			["dsh-tool-executor-native", {}],
+			[`${tools}`, {}],
 			["dsh-commands", {}],
 			["dsh-fs-local", {}],
-			["dsh-session", {}],
-			["dsh-session-projection", {}],
+			[`${sessions}`, {}],
 			["dsh-session-persistence-jsonl", { root: storageRoot, compression: "none" }],
+			...providers.map((name) => [`${name}`, {}]),
+			["dsh-session-projection", {}],
 			["dsh-session-query", {}],
 			["dsh-token-meter", {}],
 			["dsh-agent", {}],
-			["dsh-agent-loop", { agents: [] }],
+			["dsh-agent-loop", {}],
 			["dsh-working-directory", {}],
 			["dsh-subagent", { maxDepth: 3, ...subagentConfig }],
 			["dsh-subagent-spawn-in-process", {}],
@@ -185,7 +189,7 @@ async function boot(baseURL, storageRoot, { plugin, auto, subagentConfig = {}, p
 					id: "compaction", name: "cordis:group", group: true,
 					isolate: { compaction: true },
 					config: [
-						{ id: "engine", name: "@deepseek-ai/dsh-compaction-basic", config: { auto, headroomTokens: 0, maxTokens: 256, retainRatio: 0.1 } },
+						{ id: "engine", name: "@deepseek-ai/dsh-compaction-basic", config: { auto, headroomTokens: 0, maxTokens: 256, retainRatio: 0.1, summarizationProvider: PROVIDER, summarizationModel: SUMMARY_MODEL } },
 						{ id: "native-command", name: "@deepseek-ai/dsh-command-compact" }
 					]
 				}]

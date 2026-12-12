@@ -1,5 +1,38 @@
 # Changelog / 变更日志
 
+## Watcher closure-attribution fix / 巡检闭包归因修复 (2026-12-12)
+
+- Withdraw entrypoint facts when the runner refuses the installed closure before booting any test. The host-root check cannot catch a required `dsh-*` dependency that disagrees with a matching root: `run` now records both `entrypoints.current` and `entrypoints.latestTag` as `unavailable` with `RUNTIME_CLOSURE_REJECTED` (a probe that had already failed keeps its observed code; `sha`/`tag`/`hostVersion` stay visible) instead of forwarding `ENTRY_LOAD_OK` without closure evidence.
+  运行器在启动任何测试前拒绝已安装闭包时撤回入口事实。宿主根版本检查抓不住“根版本正确、必需 `dsh-*` 依赖错配”的情形：`run` 现在把 `entrypoints.current` 与 `entrypoints.latestTag` 都记为 `unavailable` / `RUNTIME_CLOSURE_REJECTED`（更早的探查失败保留自己的错误码；`sha`/`tag`/`hostVersion` 仍可见），不再在没有闭包证据时转发 `ENTRY_LOAD_OK`。
+- Pin the entrypoint probe to the source tag `prepare` keyed `probeDigest` by, and refuse a `latestTag` fact whose tag/commit no longer matches that prepared identity (`PROBE_TAG_DRIFT`). This closes the prepare→run window the independent replay asked to verify; in the formal Actions job both steps share one isolated checkout, so no drift was observed.
+  入口探查固定到 `prepare` 计算 `probeDigest` 时使用的源码 tag；若 tag 或 commit 与准备好的身份不再一致，`latestTag` 记为 `PROBE_TAG_DRIFT`。这补上了独立回放要求核对的 prepare→run 窗口；正式 Actions 中两步共用同一个隔离检出，未观察到漂移。
+- Verified: watcher/probe 57/57 on Node 24.22.3; the new mixed-closure case runs the real `prepare`/`run` path against a Git checkout whose root host matches the plan while `dsh-llm` is rc.5, ends `NOT_VERIFIED` / `test-framework`, and records `RUNTIME_CLOSURE_REJECTED` for both entrypoint facts. A tag moved between `prepare` and `run` is recorded `PROBE_TAG_DRIFT` with the observed commit kept.
+  验证：Node 24.22.3 上巡检与探针 57/57；新增的混合闭包用例走真实 `prepare`/`run` 路径——Git 检出根宿主与计划一致、`dsh-llm` 为 rc.5——结果为 `NOT_VERIFIED` / `test-framework`，两个入口事实都记为 `RUNTIME_CLOSURE_REJECTED`。prepare 与 run 之间被移动的 tag 记为 `PROBE_TAG_DRIFT`，并保留实际观察到的 commit。
+
+## Watcher review fixes / 巡检复审修复 (2026-12-12)
+
+- Give the entrypoint probe its own cache identity: the newest plugin `v*` source tag's name and resolved commit, plus the checkout SHA and dependency lock it reads. A newly published or moved source tag now invalidates the cached `entrypoints.latestTag` facts instead of serving the previous tag's result. `comboDigest` — the business combination and the `#102` aggregate binding — is byte-for-byte unchanged.
+  入口探查使用独立缓存身份：最新插件 `v*` 源码 tag 的名称与解析后的 commit，加上检出 SHA 与依赖锁。新增或移动源码 tag 会让缓存里的 `entrypoints.latestTag` 失效并重新探查，不再返回上一个 tag 的旧结果；`comboDigest`（业务组合与 `#102` 聚合绑定）保持完全不变。
+- Refuse entrypoint facts from a different installed host. `run` keeps the observed `hostVersion` for diagnosis but records both probes as `unavailable` with `HOST_VERSION_MISMATCH` (`HOST_VERSION_UNKNOWN` when the host package is unreadable), and the aggregate preserves `hostVersion` so a consumer binds the facts to their real host instead of the planned version.
+  拒绝把别的宿主上的入口事实归到计划版本：`run` 保留实际 `hostVersion` 供诊断，但把两个入口探测都记为 `unavailable` 与 `HOST_VERSION_MISMATCH`（宿主包不可读时为 `HOST_VERSION_UNKNOWN`）；聚合保留 `hostVersion`，消费方能把事实绑回真实宿主。
+- Print a typed `DSH_TEST_RUNTIME_REJECTED` line when the runner refuses the host before booting any test, and classify it `NOT_VERIFIED` / `test runtime rejected the installed closure` at stage `test-framework`. A mixed dependency closure is refused here instead of being tested against another package set.
+  runner 在任何测试启动前拒绝宿主时打印类型化 `DSH_TEST_RUNTIME_REJECTED` 行，判为 `NOT_VERIFIED` / `test runtime rejected the installed closure`，阶段为 `test-framework`；含混依赖闭包在这里被明确拒绝，而不是换一套包继续测。
+- Verified: rc.1 131/131, alpha.2 131/131, watcher/probe 53/53. A synthetic Git repository through the real `prepare`/`run`/`inspect` path keeps `comboDigest` identical while the probe digest moves for an added tag and for a moved tag; rc.1 requested against an alpha.2 module tree ends `NOT_VERIFIED` / `test-framework` with no attributable entrypoint facts.
+  验证：rc.1 131/131、alpha.2 131/131、巡检与探针 53/53。合成 Git 仓库走真实 `prepare`/`run`/`inspect` 路径：新增 tag 与移动 tag 时 `comboDigest` 不变而探查摘要变化；请求 rc.1 却提供 alpha.2 模块树时结果为 `NOT_VERIFIED` / `test-framework`，入口事实不可归因。
+
+## Harness 0.3.0-rc.1 acceptance / 0.3.0-rc.1 兼容验收 (2026-12-12)
+
+- Adapt the stock test composition to the rc.1 host without dropping the old one: `stockComposition()` selects `dsh-tool-registry-native`, `dsh-session-store` and `dsh-session-data-persisted` when the installed tree provides them, and keeps `dsh-tool-executor-native` and `dsh-session` for rc.1–rc.5. The preset fixture gives the real compaction engine an explicit summary model instead of matching prompt text. rc.1 and rc.5 both run the full 131-test suite, so this is an adaptation, not a replacement.
+  原版测试装配适配 rc.1 且不丢旧宿主：`stockComposition()` 在安装树提供新包时选用 `dsh-tool-registry-native`、`dsh-session-store` 与 `dsh-session-data-persisted`，rc.1–rc.5 仍用 `dsh-tool-executor-native` 与 `dsh-session`。Preset 夹具给真实压缩引擎显式摘要模型，不再靠匹配提示词。rc.1 与 rc.5 均跑满 131 个用例，属于适配而非替换。
+- Add a locked `0.3.0-rc.1` host-closure job to fixed CI and the runner's supported baseline. The rc.1 job installs `@deepseek-ai/dsh` because the published closure no longer ships the old executor package, which is why the rc.1–rc.5 matrix pin cannot test rc.1.
+  固定 CI 增加锁定 `0.3.0-rc.1` 宿主闭包任务，并把 rc.1 纳入 runner 受支持基线。rc.1 任务安装 `@deepseek-ai/dsh`：发布闭包已不含旧 executor 包，因此 rc.1–rc.5 矩阵的依赖钉法无法测试 rc.1。
+- Record where a candidate stopped (`stage` = `install`, `test-framework` or `business-assertions`) and probe the package entry of the checkout and the latest source tag separately (`entrypoints.current` / `entrypoints.latestTag`, each `sha`/`status`/`code`, the tag also carries `tag`). The probe imports the real entry against the installed host; a failed tag is never reported as a failure of `current`. Aggregate normalizes older cached reports to explicit `unknown`/`unavailable` rather than dropping the fields.
+  报告记录候选停在哪一阶段（`stage` = `install`、`test-framework` 或 `business-assertions`），并分别探测当前检出与最新源码 tag 的包入口（`entrypoints.current` / `entrypoints.latestTag`，各含 `sha`/`status`/`code`，tag 另含 `tag`）。探针在已安装宿主上导入真实入口；tag 失败不会被算作 `current` 失败。聚合会把旧缓存报告归一为显式的 `unknown`/`unavailable`，而不是丢掉字段。
+- Verified on the exact `0.3.0-rc.1` npm closure: 131/131 stock tests; old-host regression on a matching `0.2.2-rc.5` closure 131/131; watcher and probe contracts 47/47; `current` entry (origin/main `da06e5d`) loads, `v1.3.3` fails with `ERR_PACKAGE_PATH_NOT_EXPORTED` for its removed `./brand` import.
+  在精确 `0.3.0-rc.1` npm 闭包上验证：原版测试 131/131；同款 `0.2.2-rc.5` 闭包旧宿主回归 131/131；巡检与探针契约 47/47；`current` 入口（origin/main `da06e5d`）可加载，`v1.3.3` 因已移除的 `./brand` 导入报 `ERR_PACKAGE_PATH_NOT_EXPORTED`。
+- Source branch only; no merge, release, installed-plugin update, market change or Desktop restart is performed.
+  仅为源码分支；未合并、发布、更新已安装插件、改动市场或重启 Desktop。
+
 ## Host assembly patrol attribution / 宿主装配失败的巡检归因 (2026-11-24)
 
 - Attribute a candidate whose published host fails before the plugin is loaded to the host. Test fixtures announce the failing host row with `DSH_HOST_ASSEMBLY_FAILED <stage>`, throw `HostAssemblyError` in its place, and the watcher classifies the run `NOT_VERIFIED` with that line as the first failure instead of waiting for the deadline and reporting `INFRA_ERROR`.

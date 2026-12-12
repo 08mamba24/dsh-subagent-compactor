@@ -5,7 +5,9 @@ import { constants, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const supportedVersions = new Set(["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5"]);
+import { stockComposition } from "../test/runtime-fixture.mjs";
+
+const supportedVersions = new Set(["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1"]);
 const tests = ["authorization.test.mjs", "unit.test.mjs", "batch.test.mjs", "integration.test.mjs", "preset-integration.test.mjs"];
 const modulesRequired = [
 	"cordis", "cordis-plugin-loader", "cordis-plugin-timer", "schemastery",
@@ -14,7 +16,7 @@ const modulesRequired = [
 	"dsh-llm", "dsh-llm-deepseek-api-key", "dsh-session", "dsh-session-projection",
 	"dsh-session-persistence-jsonl", "dsh-session-query", "dsh-subagent",
 	"dsh-subagent-spawn-in-process", "dsh-system-prompt", "dsh-token-meter",
-	"dsh-tool-executor-native", "dsh-tools", "dsh-working-directory"
+	"dsh-tools", "dsh-working-directory"
 ];
 
 let scratch;
@@ -32,7 +34,8 @@ try {
 	const version = JSON.parse(readFileSync(join(modules, "@deepseek-ai/dsh-subagent/package.json"), "utf8")).version;
 	if (candidateVersion !== undefined && version !== candidateVersion) throw new Error(`Candidate runtime mismatch: expected ${candidateVersion}, found ${version}`);
 	if (!supportedVersions.has(version) && candidateVersion === undefined) throw new Error(`Unsupported test runtime: ${version}`);
-	for (const name of modulesRequired) {
+	const { tools, sessions, providers } = stockComposition(modules);
+	for (const name of new Set([...modulesRequired, tools, sessions, ...providers])) {
 		const directory = join(modules, "@deepseek-ai", name);
 		if (!statSync(directory).isDirectory()) throw new Error(`Missing module directory: ${directory}`);
 		const pkg = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
@@ -59,7 +62,10 @@ try {
 	if (result.error) throw result.error;
 	process.exitCode = result.status ?? (result.signal ? 128 + constants.signals[result.signal] : 1);
 } catch (error) {
-	console.error(error.message);
+	// No test has been booted yet: the watcher must attribute this refusal to
+	// the runner/host closure, never to this plugin's assertions. The marker is
+	// the typed contract; the message stays the human-readable cause.
+	console.error(`DSH_TEST_RUNTIME_REJECTED: ${error?.message ?? error}`);
 	process.exitCode = 1;
 } finally {
 	if (scratch) rmSync(scratch, { recursive: true, force: true });

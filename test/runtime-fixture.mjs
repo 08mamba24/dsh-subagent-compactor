@@ -1,3 +1,16 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** Read the exact module tree used by the test, including future candidate versions. */
+export function stockComposition(modules = fileURLToPath(new URL("../node_modules", import.meta.url))) {
+	const present = (name) => existsSync(join(modules, "@deepseek-ai", name, "package.json"));
+	const tools = present("dsh-tool-registry-native") ? "dsh-tool-registry-native" : "dsh-tool-executor-native";
+	const sessions = present("dsh-session-store") ? "dsh-session-store" : "dsh-session";
+	const providers = present("dsh-session-data-persisted") ? ["dsh-session-data-persisted"] : [];
+	return { tools, sessions, providers };
+}
+
 /** Test-only adaptation of activation specs; no runtime service is patched. */
 const names = new WeakMap();
 
