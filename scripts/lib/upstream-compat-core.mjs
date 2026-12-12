@@ -77,6 +77,48 @@ export function buildComboDigest({ pluginSha, tag, commit, dependencyDigest, run
 	return sha256(JSON.stringify({ pluginSha, tag, commit, dependencyDigest, runnerDigest }));
 }
 
+/**
+ * Identity of the entrypoint probe's inputs: the checkout under test, the
+ * newest plugin source tag that checkout loads, and the installed host
+ * closure. This is deliberately NOT the business combination digest above.
+ * Adding or moving a `v*` source tag changes what `entrypoints.latestTag`
+ * describes, so it must invalidate the cached probe facts; the business
+ * combination — and the aggregate binding that consumes `comboDigest` — keeps
+ * its exact contract.
+ */
+export function buildProbeDigest({ pluginSha, pluginTag, dependencyDigest }) {
+	for (const [name, value] of Object.entries({ pluginSha, dependencyDigest })) {
+		if (typeof value !== "string" || value.length === 0) throw new TypeError(`${name} must be a non-empty string`);
+	}
+	const tag = pluginTag && typeof pluginTag.tag === "string" && pluginTag.tag.length > 0
+		? { tag: pluginTag.tag, sha: typeof pluginTag.sha === "string" && /^[a-f0-9]{40}$/i.test(pluginTag.sha) ? pluginTag.sha.toLowerCase() : null }
+		: null;
+	return sha256(JSON.stringify({ schemaVersion: 1, pluginSha, pluginTag: tag, dependencyDigest }));
+}
+
+/**
+ * Entrypoint facts belong to the host they were probed against. A report that
+ * declares one Harness version but probed another host must not carry
+ * `ENTRY_LOAD_OK` for the declared version: keep the actual host version for
+ * diagnosis, but mark the probe unavailable instead of attributing it to the
+ * planned identity. The probe is returned unchanged only when the host is not
+ * stated or matches exactly.
+ */
+export function alignEntrypoints(entrypoints, expectedVersion) {
+	if (!entrypoints || typeof entrypoints !== "object") return entrypoints;
+	if (typeof expectedVersion !== "string" || expectedVersion.length === 0) return entrypoints;
+	const hostVersion = entrypoints.hostVersion;
+	if (hostVersion === expectedVersion) return entrypoints;
+	const code = typeof hostVersion === "string" && hostVersion.length > 0 ? "HOST_VERSION_MISMATCH" : "HOST_VERSION_UNKNOWN";
+	const current = entrypoints.current && typeof entrypoints.current === "object" ? entrypoints.current : {};
+	const latestTag = entrypoints.latestTag && typeof entrypoints.latestTag === "object" ? entrypoints.latestTag : {};
+	return {
+		...entrypoints,
+		current: { ...current, status: "unavailable", code },
+		latestTag: { ...latestTag, status: "unavailable", code },
+	};
+}
+
 export function extractSupportedVersions(source) {
 	const text = String(source ?? "");
 	const versions = [];
@@ -118,6 +160,14 @@ const FIXTURE_LISTENER_LEAK = /^\s*DSH_FIXTURE_LISTENER_LEAK\b/m;
  */
 const FIXTURE_ANNOUNCEMENT = /^\s*DSH_(?:FIXTURE_[A-Z_]+|HOST_ASSEMBLY_FAILED)\b/;
 const STACK_FRAME = /^\s*at\b/;
+
+/**
+ * Leading line the installed-runtime runner prints when it refuses the host
+ * before booting a single test — a candidate-version mismatch, a package whose
+ * version disagrees with the host root, or a missing required module. Nothing
+ * about this plugin has run, so it is not a business-assertion failure.
+ */
+const TEST_RUNTIME_REFUSAL = /^\s*DSH_TEST_RUNTIME_REJECTED\b/m;
 
 /**
  * Parse a complete node --test spec footer. Anything less than all six
@@ -167,6 +217,7 @@ export function classifyRunnerResult({ status, output = "", error } = {}) {
 	if (error?.code === "EINTR") return { classification: "INFRA_ERROR", reason: "runtime regression interrupted" };
 	if (error || status === null || status === undefined) return { classification: "INFRA_ERROR", reason: "runner failed to start" };
 	if (/Unsupported test runtime:/i.test(output)) return { classification: "NOT_VERIFIED", reason: "runner unsupported" };
+	if (TEST_RUNTIME_REFUSAL.test(output)) return { classification: "NOT_VERIFIED", reason: "test runtime rejected the installed closure" };
 	const testSummary = parseTestSummary(output);
 	/* Attribute any failure BEFORE naming a verdict — node --test prints a
 	 * complete footer even when the test entry itself never loaded, so the

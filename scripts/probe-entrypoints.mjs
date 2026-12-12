@@ -17,6 +17,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
+import { resolveLatestPluginTag } from "./lib/plugin-tags.mjs";
+
 const USAGE = "Usage: node scripts/probe-entrypoints.mjs --repo /absolute/repo --modules /absolute/node_modules --output /absolute/entrypoints.json [--current <ref>] [--tag <tag>]";
 const SHA = /^[a-f0-9]{40}$/i;
 const PROBE_SOURCE = [
@@ -103,13 +105,6 @@ function probe(ref, { repo, modules, scratch }) {
 	}
 }
 
-function latestTag(repo) {
-	const tag = git(repo, ["tag", "--list", "v*", "--sort=-v:refname"]).split(/\r?\n/).filter(Boolean)[0];
-	if (!tag) return undefined;
-	try { return { tag, sha: git(repo, ["rev-parse", `${tag}^{commit}`]).toLowerCase() }; }
-	catch { return { tag, sha: null }; }
-}
-
 function main(argv) {
 	const args = parseArgs(argv);
 	required(args, "repo", "modules", "output");
@@ -125,7 +120,7 @@ function main(argv) {
 		try { value.current = probe(currentRef, { repo, modules, scratch }); }
 		catch (error) { value.current = { sha: null, status: "unavailable", code: error.code ?? "PROBE_FAILED", message: String(error.message).split("\n")[0].slice(0, 200) }; }
 		let tagRecord;
-		try { tagRecord = args.tag ? { tag: args.tag, sha: git(repo, ["rev-parse", `${args.tag}^{commit}`]).toLowerCase() } : latestTag(repo); }
+		try { tagRecord = args.tag ? { tag: args.tag, sha: git(repo, ["rev-parse", `${args.tag}^{commit}`]).toLowerCase() } : resolveLatestPluginTag(repo); }
 		catch (error) { tagRecord = { tag: args.tag ?? null, sha: null, error }; }
 		if (!tagRecord?.tag) value.latestTag = { tag: null, sha: null, status: "unavailable", code: "TAG_NOT_FOUND" };
 		else {

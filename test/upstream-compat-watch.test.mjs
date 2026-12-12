@@ -7,7 +7,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+	alignEntrypoints,
 	buildComboDigest,
+	buildProbeDigest,
 	classifyInstallFailure,
 	classifyRunnerResult,
 	extractSupportedVersions,
@@ -99,6 +101,56 @@ test("dedup digest changes for every compatibility identity input", () => {
 		["dependencyDigest", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"],
 		["runnerDigest", "1111111111111111111111111111111111111111111111111111111111111111"],
 	]) assert.notEqual(first, buildComboDigest({ ...base, [key]: value }), key);
+});
+
+test("the probe identity follows the newest plugin source tag without moving the business combination", () => {
+	const combo = {
+		pluginSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		tag: "dsh-v0.2.2-rc.3",
+		commit: "38a6a5c965aa99ab525161efb7cc5cf1fe62fced",
+		dependencyDigest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		runnerDigest: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+	};
+	const business = buildComboDigest(combo);
+	const base = { pluginSha: combo.pluginSha, dependencyDigest: combo.dependencyDigest, pluginTag: { tag: "v1.3.3", sha: "d".repeat(40) } };
+	const first = buildProbeDigest(base);
+	assert.match(first, /^[a-f0-9]{64}$/);
+	assert.equal(first, buildProbeDigest({ ...base, pluginTag: { ...base.pluginTag } }), "identical inputs keep the identity");
+	for (const pluginTag of [
+		{ tag: "v1.3.4", sha: "d".repeat(40) },
+		{ tag: "v1.3.3", sha: "e".repeat(40) },
+		null,
+	]) {
+		assert.notEqual(buildProbeDigest({ ...base, pluginTag }), first, `a changed source tag must change the probe identity: ${JSON.stringify(pluginTag)}`);
+		assert.equal(buildComboDigest(combo), business, "the business combination contract must not move with the probe tag");
+	}
+	assert.notEqual(buildProbeDigest({ ...base, dependencyDigest: "f".repeat(64) }), first, "a different installed closure is a different probe");
+});
+
+test("entrypoint facts are refused when the probe ran on a different host", () => {
+	const probe = {
+		hostVersion: "0.2.3-alpha.2",
+		current: { sha: "a".repeat(40), status: "ok", code: "OK" },
+		latestTag: { tag: "v1.3.3", sha: "b".repeat(40), status: "ok", code: "OK" },
+	};
+	const aligned = alignEntrypoints(probe, "0.3.0-rc.1");
+	assert.equal(aligned.hostVersion, "0.2.3-alpha.2", "the observed host stays visible for diagnosis");
+	assert.deepEqual(aligned.current, { sha: "a".repeat(40), status: "unavailable", code: "HOST_VERSION_MISMATCH" });
+	assert.deepEqual(aligned.latestTag, { tag: "v1.3.3", sha: "b".repeat(40), status: "unavailable", code: "HOST_VERSION_MISMATCH" });
+	assert.strictEqual(alignEntrypoints(probe, "0.2.3-alpha.2"), probe, "the planned host is returned unchanged");
+	assert.equal(alignEntrypoints({ ...probe, hostVersion: null }, "0.3.0-rc.1").current.code, "HOST_VERSION_UNKNOWN");
+});
+
+test("a runner refusal before any test is a typed pre-boot refusal, never a business assertion", () => {
+	const refused = classifyRunnerResult({
+		status: 1,
+		output: "DSH_TEST_RUNTIME_REJECTED: Candidate runtime mismatch: expected 0.3.0-rc.1, found 0.2.3-alpha.2\n",
+	});
+	assert.deepEqual(
+		{ classification: refused.classification, reason: refused.reason },
+		{ classification: "NOT_VERIFIED", reason: "test runtime rejected the installed closure" },
+	);
+	assert.equal(classifyRunnerResult({ status: 1, output: "Unsupported test runtime: 0.2.3-alpha.1\n" }).reason, "runner unsupported");
 });
 
 test("recognizes both the fixed-version and supportedVersions runner contracts", () => {
@@ -452,6 +504,41 @@ test("aggregate CLI preserves NOT_VERIFIED as a distinct non-compatible result",
 	});
 });
 
+test("aggregate keeps the host the entrypoint probe actually read", t => {
+	const directory = temporary(t), reports = join(directory, "reports");
+	writeReport(reports, "mismatch", {
+		tag: "dsh-v0.2.2-rc1", version: "0.2.2-rc1", commit: "a".repeat(40), pluginSha: "b".repeat(40),
+		classification: "NOT_VERIFIED", reason: "test runtime rejected the installed closure", stage: "test-framework",
+		entrypoints: {
+			hostVersion: "0.2.3-alpha.2",
+			current: { sha: "b".repeat(40), status: "unavailable", code: "HOST_VERSION_MISMATCH" },
+			latestTag: { tag: "v1.3.3", sha: "c".repeat(40), status: "unavailable", code: "HOST_VERSION_MISMATCH" },
+		},
+	});
+	/* A report written before hostVersion existed must not gain one: the
+	 * aggregate carries what the probe recorded, it never invents a host. */
+	writeReport(reports, "legacy", {
+		tag: "dsh-v0.2.2-rc2", version: "0.2.2-rc2", commit: "d".repeat(40), pluginSha: "b".repeat(40),
+		classification: "NOT_VERIFIED", reason: "runner unsupported",
+		entrypoints: {
+			current: { sha: "b".repeat(40), status: "ok", code: "OK" },
+			latestTag: { tag: "v1.3.3", sha: "c".repeat(40), status: "ok", code: "OK" },
+		},
+	});
+	const output = join(directory, "summary.json");
+	const result = spawnSync(process.execPath, [
+		join(repository, "scripts/upstream-compat.mjs"), "aggregate",
+		"--reports-directory", reports,
+		"--output", output,
+		"--markdown", join(directory, "summary.md"),
+	], { encoding: "utf8", cwd: repository });
+	assert.equal(result.status, 0, result.stderr);
+	const byTag = Object.fromEntries(JSON.parse(readFileSync(output, "utf8")).reports.map(report => [report.tag, report]));
+	assert.equal(byTag["dsh-v0.2.2-rc1"].entrypoints.hostVersion, "0.2.3-alpha.2");
+	assert.equal(byTag["dsh-v0.2.2-rc1"].entrypoints.current.code, "HOST_VERSION_MISMATCH");
+	assert.equal("hostVersion" in byTag["dsh-v0.2.2-rc2"].entrypoints, false, "a report that recorded no host must not gain one");
+});
+
 test("prepare CLI uses the exact stock host closure and records runner support", t => {
 	const directory = temporary(t), bin = join(directory, "bin");
 	mkdirSync(bin);
@@ -481,7 +568,7 @@ test("prepare CLI uses the exact stock host closure and records runner support",
 function candidateFixture(t) {
 	const directory = temporary(t), modules = join(directory, "dependencies/node_modules");
 	for (const part of ["scripts/lib", "test", "bin", "home"]) mkdirSync(join(directory, part), { recursive: true });
-	for (const file of ["scripts/test-installed-runtime.mjs", "scripts/upstream-compat.mjs", "scripts/lib/upstream-compat-core.mjs", "scripts/probe-entrypoints.mjs"])
+	for (const file of ["scripts/test-installed-runtime.mjs", "scripts/upstream-compat.mjs", "scripts/lib/upstream-compat-core.mjs", "scripts/lib/plugin-tags.mjs", "scripts/probe-entrypoints.mjs"])
 		copyFileSync(join(repository, file), join(directory, file));
 	writeFileSync(join(directory, "package.json"), JSON.stringify({ type: "module" }));
 	writeFileSync(join(directory, "index.js"), "");
@@ -527,6 +614,147 @@ test("the watcher executes an unknown candidate instead of stopping at the basel
 	const verdict = JSON.parse(readFileSync(report, "utf8"));
 	assert.equal(verdict.classification, "COMPATIBLE", result.stdout);
 	assert.equal(verdict.testSummary.pass, 5, "real node --test bodies ran in the synthetic fixture");
+});
+
+function gitIn(directory, ...args) {
+	const result = spawnSync("git", ["-C", directory, ...args], { encoding: "utf8" });
+	assert.equal(result.status, 0, result.stderr);
+	return result.stdout.trim();
+}
+
+/**
+ * The same synthetic tree, but a real Git repository with a tagged source
+ * history, a lock-writing npm stub, and the root host package `prepare`
+ * installs. This lets the real `prepare`/`run`/`inspect` path read and
+ * re-read the newest source tag instead of asserting around it.
+ */
+function taggedCandidateFixture(t) {
+	const fixture = candidateFixture(t), { directory, modules } = fixture;
+	mkdirSync(join(modules, "@deepseek-ai/dsh"), { recursive: true });
+	writeFileSync(join(modules, "@deepseek-ai/dsh/package.json"), JSON.stringify({ name: "@deepseek-ai/dsh", version: "99.0.0-rc.1" }));
+	writeFileSync(join(directory, "bin/npm"), "#!/bin/sh\nprintf '%s\\n' '{\"lockfileVersion\":3,\"packages\":{}}' > package-lock.json\n");
+	chmodSync(join(directory, "bin/npm"), 0o755);
+	gitIn(directory, "init", "--quiet");
+	gitIn(directory, "config", "user.email", "test@example.invalid");
+	gitIn(directory, "config", "user.name", "Test");
+	gitIn(directory, "add", "package.json", "index.js");
+	gitIn(directory, "commit", "--quiet", "-m", "plugin source");
+	gitIn(directory, "tag", "v1.3.3");
+	return fixture;
+}
+
+test("a new plugin source tag invalidates the cached entrypoint facts without moving the combination", t => {
+	const { directory, env } = taggedCandidateFixture(t);
+	const prepare = (report, output) => spawnSync(process.execPath, [
+		join(directory, "scripts/upstream-compat.mjs"), "prepare",
+		"--version", "99.0.0-rc.1",
+		"--tag", "dsh-v99.0.0-rc.1",
+		"--commit", "a".repeat(40),
+		"--plugin-sha", "b".repeat(40),
+		"--scratch", directory,
+		"--report", report,
+		"--github-output", output,
+	], { encoding: "utf8", cwd: directory, env });
+	const run = (report) => spawnSync(process.execPath, [join(directory, "scripts/upstream-compat.mjs"), "run", "--plan", join(directory, "plan.json"), "--report", report], { encoding: "utf8", cwd: directory, env });
+	const firstPrepare = prepare(join(directory, "prepare-1.json"), join(directory, "prepare-1.out"));
+	assert.equal(firstPrepare.status, 0, firstPrepare.stderr);
+	const firstPlan = JSON.parse(readFileSync(join(directory, "plan.json"), "utf8"));
+	assert.deepEqual(firstPlan.probeTag, { tag: "v1.3.3", sha: gitIn(directory, "rev-parse", "v1.3.3^{commit}") });
+	assert.match(firstPlan.probeDigest, /^[a-f0-9]{64}$/);
+
+	const firstReportPath = join(directory, "report-1.json");
+	const firstRun = run(firstReportPath);
+	assert.equal(firstRun.status, 0, firstRun.stderr);
+	const firstReport = JSON.parse(readFileSync(firstReportPath, "utf8"));
+	const firstSourceCommit = gitIn(directory, "rev-parse", "HEAD");
+	assert.equal(firstReport.classification, "COMPATIBLE", firstRun.stdout);
+	assert.equal(firstReport.probeDigest, firstPlan.probeDigest);
+	assert.equal(firstReport.comboDigest, firstPlan.comboDigest);
+	assert.deepEqual(
+		{ tag: firstReport.entrypoints.latestTag.tag, sha: firstReport.entrypoints.latestTag.sha, status: firstReport.entrypoints.latestTag.status },
+		{ tag: "v1.3.3", sha: firstSourceCommit, status: "ok" },
+	);
+
+	const cache = join(directory, "cache");
+	mkdirSync(cache, { recursive: true });
+	copyFileSync(firstReportPath, join(cache, "report.json"));
+	let inspected = 0;
+	const inspect = (probeDigest) => {
+		const output = join(directory, `inspect-${inspected++}.txt`);
+		const result = spawnSync(process.execPath, [
+			join(directory, "scripts/upstream-compat.mjs"), "inspect",
+			"--cache-directory", cache,
+			"--combo-digest", firstPlan.comboDigest,
+			"--probe-digest", probeDigest,
+			"--github-output", output,
+		], { encoding: "utf8", cwd: directory });
+		assert.equal(result.status, 0, result.stderr);
+		return readFileSync(output, "utf8");
+	};
+	assert.match(inspect(firstPlan.probeDigest), /skip=true/);
+	const legacy = JSON.parse(readFileSync(join(cache, "report.json"), "utf8"));
+	delete legacy.probeDigest;
+	writeFileSync(join(cache, "report.json"), JSON.stringify(legacy));
+	assert.match(inspect(firstPlan.probeDigest), /skip=false/, "a legacy cache entry without the probe identity is not reused");
+	copyFileSync(firstReportPath, join(cache, "report.json"));
+
+	/* A new tag on the existing source commit: the checkout, the Harness
+	 * target, the lock and the runner are unchanged, so the business
+	 * combination keeps its digest. The probe facts for v1.3.3 must not answer
+	 * for v1.3.4. */
+	gitIn(directory, "tag", "v1.3.4", firstSourceCommit);
+	const addedPrepare = prepare(join(directory, "prepare-added.json"), join(directory, "prepare-added.out"));
+	assert.equal(addedPrepare.status, 0, addedPrepare.stderr);
+	const addedPlan = JSON.parse(readFileSync(join(directory, "plan.json"), "utf8"));
+	assert.equal(addedPlan.comboDigest, firstPlan.comboDigest, "a new source tag must not change the business combination");
+	assert.notEqual(addedPlan.probeDigest, firstPlan.probeDigest, "the probe identity follows the newest source tag");
+	assert.deepEqual(addedPlan.probeTag, { tag: "v1.3.4", sha: firstSourceCommit });
+	assert.match(inspect(addedPlan.probeDigest), /skip=false/, "the v1.3.3 report must not supply v1.3.4 entrypoint facts");
+
+	const addedReportPath = join(directory, "report-added.json");
+	const addedRun = run(addedReportPath);
+	assert.equal(addedRun.status, 0, addedRun.stderr);
+	const addedReport = JSON.parse(readFileSync(addedReportPath, "utf8"));
+	assert.equal(addedReport.entrypoints.latestTag.tag, "v1.3.4");
+	assert.equal(addedReport.probeDigest, addedPlan.probeDigest);
+	assert.equal(addedReport.comboDigest, firstPlan.comboDigest);
+
+	/* The same tag moved to another commit with an identical tree: the working
+	 * tree, lock and runner digest stay the same, only the tag's commit moves. */
+	gitIn(directory, "commit", "--allow-empty", "--quiet", "-m", "retag target with the same tree");
+	const retagTarget = gitIn(directory, "rev-parse", "HEAD");
+	gitIn(directory, "checkout", "--quiet", firstSourceCommit);
+	gitIn(directory, "tag", "-f", "v1.3.4", retagTarget);
+	const movedPrepare = prepare(join(directory, "prepare-moved.json"), join(directory, "prepare-moved.out"));
+	assert.equal(movedPrepare.status, 0, movedPrepare.stderr);
+	const movedPlan = JSON.parse(readFileSync(join(directory, "plan.json"), "utf8"));
+	assert.equal(movedPlan.comboDigest, firstPlan.comboDigest, "moving a source tag must not change the business combination");
+	assert.notEqual(movedPlan.probeDigest, addedPlan.probeDigest, "moving a source tag must invalidate the probe facts");
+	assert.deepEqual(movedPlan.probeTag, { tag: "v1.3.4", sha: retagTarget });
+	assert.match(inspect(movedPlan.probeDigest), /skip=false/, "the old tag commit must not answer for the moved tag");
+});
+
+test("a probe on a different installed host is unavailable evidence for the planned version", t => {
+	const { directory, modules, env } = taggedCandidateFixture(t);
+	const plan = join(directory, "mismatch-plan.json"), report = join(directory, "mismatch-report.json");
+	writeFileSync(plan, JSON.stringify({
+		tag: "dsh-v99.0.0-rc.2", version: "99.0.0-rc.2", commit: "a".repeat(40), pluginSha: "b".repeat(40),
+		runnerSupportsVersion: false, runnerSupportedVersions: ["0.2.2-rc.1"],
+		dependenciesDirectory: dirname(modules), home: join(directory, "home"), dependencies: {},
+	}));
+	const result = spawnSync(process.execPath, [join(directory, "scripts/upstream-compat.mjs"), "run", "--plan", plan, "--report", report], { encoding: "utf8", cwd: directory, env });
+	assert.equal(result.status, 0, result.stderr);
+	const verdict = JSON.parse(readFileSync(report, "utf8"));
+	assert.equal(verdict.classification, "NOT_VERIFIED");
+	assert.equal(verdict.reason, "test runtime rejected the installed closure");
+	assert.equal(verdict.stage, "test-framework", "a refusal before boot is never a business-assertion failure");
+	assert.match(verdict.firstFailure, /DSH_TEST_RUNTIME_REJECTED/, "the refusal is the report's first failure");
+	assert.equal(verdict.entrypoints.hostVersion, "99.0.0-rc.1", "the actual host stays visible for diagnosis");
+	for (const key of ["current", "latestTag"]) {
+		assert.equal(verdict.entrypoints[key].status, "unavailable", `${key} must not claim ENTRY_LOAD_OK on an unplanned host`);
+		assert.equal(verdict.entrypoints[key].code, "HOST_VERSION_MISMATCH");
+	}
+	assert.equal(verdict.entrypoints.latestTag.tag, "v1.3.3", "the probed tag stays visible even when the facts are refused");
 });
 
 test("a hung runtime settles an infrastructure report and stops descendants before the job deadline", async t => {
@@ -649,6 +877,7 @@ test("workflow keeps execution read-only and isolates issue write permission", (
 	assert.match(workflow, /dsh-upstream-compat-v2-\$\{\{ steps.prepare.outputs.combo_digest \}\}-\$\{\{ steps.cache.outputs.result_digest \}\}/, "cache keys embed the result digest so a changed verdict gets a fresh entry");
 	assert.match(workflow, /restore-keys: dsh-upstream-compat-v2-/, "restore uses the prefix and lets inspect validate the entry");
 	assert.match(workflow, /upstream-compat.mjs inspect/, "a restored verdict is validated against the exact combination before skipping");
+	assert.match(workflow, /--probe-digest '\$\{\{ steps\.prepare\.outputs\.probe_digest \}\}'/, "cache inspection also validates the entrypoint-probe identity");
 	assert.match(workflow, /--expected-targets/, "aggregate validates reports against the discovered targets");
 	/* Saving must follow what this run executed (run.outcome), never the
 	 * pre-run skip decision: a forced recheck over a valid cache still saves

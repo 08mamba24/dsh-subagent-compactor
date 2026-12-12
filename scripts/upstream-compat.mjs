@@ -14,7 +14,9 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+	alignEntrypoints,
 	buildComboDigest,
+	buildProbeDigest,
 	classifyInstallFailure,
 	classifyRunnerResult,
 	evaluateTestEvidence,
@@ -23,6 +25,7 @@ import {
 	sha256,
 	TERMINAL_CLASSIFICATIONS,
 } from "./lib/upstream-compat-core.mjs";
+import { resolveLatestPluginTag } from "./lib/plugin-tags.mjs";
 
 const source = fileURLToPath(new URL("../", import.meta.url));
 
@@ -132,7 +135,7 @@ function firstFailure(output) {
 	// The fixture prints its host-assembly line while the test is still failing,
 	// and its own leak line before the reporter's rows, so those lines name the
 	// source of the run ahead of the reporter's own ✖ rows.
-	return sanitizeReportText(clean.split(/\r?\n/).find(line => /Unsupported test runtime:|\bnot ok\b|^\s*(?:npm ERR!|Error(?: \[[^\]\r\n]+\])?:|✖|DSH_HOST_ASSEMBLY_FAILED\b|DSH_FIXTURE_LISTENER_LEAK\b)/i.test(line)) || "");
+	return sanitizeReportText(clean.split(/\r?\n/).find(line => /Unsupported test runtime:|\bnot ok\b|^\s*(?:npm ERR!|Error(?: \[[^\]\r\n]+\])?:|✖|DSH_HOST_ASSEMBLY_FAILED\b|DSH_TEST_RUNTIME_REJECTED\b|DSH_FIXTURE_LISTENER_LEAK\b)/i.test(line)) || "");
 }
 
 function packageDependencies(version) {
@@ -162,6 +165,7 @@ const TEST_FRAMEWORK_REASONS = new Set([
 	"test entry failed to load",
 	"upstream host failed to assemble before the plugin loaded",
 	"test fixture leaked its HTTP listeners",
+	"test runtime rejected the installed closure",
 ]);
 
 function stageFor(result) {
@@ -243,6 +247,12 @@ async function prepare(args) {
 		dependencyDigest,
 		runnerDigest,
 	});
+	/* The probe reads two source revisions, not one: this checkout and the
+	 * newest `v*` tag. A tag that appears or moves changes the probe facts
+	 * without changing the business combination, so the probe gets its own
+	 * identity and the cached report is only reusable for the same one. */
+	const pluginTag = resolveLatestPluginTag(source);
+	const probeDigest = buildProbeDigest({ pluginSha: args.pluginSha, pluginTag, dependencyDigest });
 	const plan = {
 		...common,
 		classification: "PREPARED",
@@ -252,6 +262,8 @@ async function prepare(args) {
 		runnerSupportedVersions,
 		runnerSupportsVersion: runnerSupportedVersions.includes(args.version),
 		comboDigest,
+		probeDigest,
+		probeTag: pluginTag.tag ? pluginTag : null,
 		dependenciesDirectory,
 		home,
 	};
@@ -260,6 +272,7 @@ async function prepare(args) {
 	writeGithubOutput(args.githubOutput, "ready", "true");
 	writeGithubOutput(args.githubOutput, "plan", planPath);
 	writeGithubOutput(args.githubOutput, "combo_digest", comboDigest);
+	writeGithubOutput(args.githubOutput, "probe_digest", probeDigest);
 	writeGithubOutput(args.githubOutput, "dependency_digest", dependencyDigest);
 	writeGithubOutput(args.githubOutput, "runner_digest", runnerDigest);
 	return saveReport(reportPath, plan, args.githubOutput);
@@ -300,7 +313,7 @@ async function run(args) {
 			outputTail: outputTail(install.output || install.error?.message || ""),
 		}, args.githubOutput);
 	}
-	const entrypoints = await probeEntrypoints(plan);
+	const entrypoints = alignEntrypoints(await probeEntrypoints(plan), plan.version);
 	const runtime = await runCommand(process.execPath, [join(source, "scripts/test-installed-runtime.mjs"), "--modules", join(plan.dependenciesDirectory, "node_modules"), "--candidate-version", plan.version], {
 		cwd: source,
 		env: safeEnvironment(plan.home),
@@ -390,13 +403,18 @@ function entrypointFact(value, fallbackSha) {
 function normalizeEntrypoints(report) {
 	const value = report?.entrypoints && typeof report.entrypoints === "object" ? report.entrypoints : {};
 	const latestTag = value.latestTag && typeof value.latestTag === "object" ? value.latestTag : {};
-	return {
+	const normalized = {
 		current: entrypointFact(value.current, report?.pluginSha),
 		latestTag: {
 			tag: typeof latestTag.tag === "string" && latestTag.tag.length > 0 ? sanitizeReportText(latestTag.tag, 120) : null,
 			...entrypointFact(latestTag, null),
 		},
 	};
+	/* The host version is what binds these facts to the declared Harness
+	 * version. It is preserved only when the probe recorded a real string; a
+	 * report that recorded none must not gain an invented one. */
+	if (typeof value.hostVersion === "string" && value.hostVersion.length > 0) normalized.hostVersion = sanitizeReportText(value.hostVersion, 80);
+	return normalized;
 }
 
 function normalizeReport(item) {
@@ -541,6 +559,11 @@ function inspect(args) {
 		? report.testExitCode === 0 && evaluateTestEvidence(report.testSummary).ok
 		: true;
 	const valid = report.comboDigest === args.comboDigest
+		/* The probe identity is separate from the business combination: a new or
+		 * moved plugin source tag changes the probed facts without touching the
+		 * combination, so a report that probed a different tag must not be
+		 * reused for entrypoint facts. */
+		&& (args.probeDigest === undefined || report.probeDigest === args.probeDigest)
 		&& (terminal.has(report.classification) || (report.classification === "SKIPPED" && terminal.has(report.previousClassification)))
 		&& evidenceOk;
 	writeGithubOutput(args.githubOutput, "skip", String(valid));

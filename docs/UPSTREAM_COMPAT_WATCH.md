@@ -21,9 +21,12 @@ A result is deduplicated by all of the following:
 1. this plugin repository's exact Git SHA;
 2. the Harness tag and exact tag commit;
 3. the public npm dependency-lock digest resolved for that Harness version;
-4. the installed-runtime runner digest.
+4. the installed-runtime runner digest;
+5. the entrypoint-probe identity: the newest plugin `v*` source tag's name and resolved commit, plus the checkout SHA and dependency lock the probe read.
 
-An exact GitHub Actions cache key stores the prior classified report. A matching combination becomes `SKIPPED`; its effective verdict can still be delivered if a prior notification failed. A manual forced recheck runs again and saves a fresh result-digest key when the verdict changes.
+Item 5 is a separate identity from items 1–4. A newly published or moved source tag changes what `entrypoints.latestTag` describes, so a cached report produced against a different tag must not be reused for the entrypoint facts. When it changes, `inspect` reports `skip=false` and the combination runs again; the business combination digest is untouched, so the aggregate report binding (#102) keeps its exact contract.
+
+An exact GitHub Actions cache key stores the prior classified report. A matching combination becomes `SKIPPED`; its effective verdict can still be delivered if a prior notification failed. The cache entry is reused only when both the combination and the entrypoint-probe identity match. A manual forced recheck runs again and saves a fresh result-digest key when the verdict changes.
 
 ## Test boundary and classifications
 
@@ -35,15 +38,18 @@ The fixed runner and CI matrix cover rc.1–rc.5 plus the locked 0.3.0-rc.1 tree
 
 ### Report stages and entrypoint facts
 
-Every report carries two fields beyond the verdict. They are additive; a cached report written before them is normalized to explicit `unknown`/`unavailable`, never dropped.
+Every report carries the attribution fields below. They are additive; a cached report written before them is normalized to explicit `unknown`/`unavailable`, never dropped.
 
 | Field | Values | Meaning |
 | --- | --- | --- |
 | `stage` | `install`, `test-framework`, `business-assertions`, `unknown` | Where the candidate stopped. `install` = dependency resolution; `test-framework` = the runner, fixture or host never reached this plugin's assertions; `business-assertions` = the suite executed. A stage is an attribution, not a severity. |
+| `entrypoints.hostVersion` | installed host version string, omitted when unreadable | The Harness version the probes actually ran against. A report whose declared `version` differs from this value is not entrypoint evidence for the declared version. |
 | `entrypoints.current` | `{ sha, status, code }` | Whether the checkout under test (`git archive HEAD`) loads its package entry against the installed host. `status` is `ok`, `failed` or `unavailable`. |
 | `entrypoints.latestTag` | `{ tag, sha, status, code }` | The same probe for the highest `v*` source tag, or an explicit tag. A failed tag is a fact about that tag, never a regression of `current`. |
 
 The probes import the real entry with its peer packages but do not mount the plugin. An entry that needs a Cordis context can therefore fail here without that being a product verdict, and `entrypoints` never changes `classification`. The `entrypoints.json` artifact holds the same facts for the compatibility job, and the locked rc.1 CI job uploads its own `entrypoints-rc1` artifact.
+
+When the installed host is not the planned one, the probe facts are not attributable to the declared Harness version: `run` keeps the observed `hostVersion` for diagnosis but records both probe outcomes as `unavailable` with `HOST_VERSION_MISMATCH` (or `HOST_VERSION_UNKNOWN` when the host package itself is unreadable). The aggregate preserves `hostVersion`, so a consumer can bind the facts to their real host instead of re-labelling them with the planned tag. A host whose version or package closure disagrees with the plan is never reported as entrypoint evidence for that plan.
 
 The report has three substantive outcomes:
 
@@ -71,9 +77,10 @@ On a failing run the classifier attributes in this order:
 
 1. A `DSH_FIXTURE_LISTENER_LEAK` line gives `INFRA_ERROR` with the reason `test fixture leaked its HTTP listeners`. It outranks every other reading of the same output: a run with a broken fixture is evidence of nothing. `INFRA_ERROR` is never cached, so the next run re-tests the combination once the leak is fixed.
 2. Otherwise an `AssertionError` that is this plugin's own gives `INCOMPATIBLE`. The fixture's announcement lines (a leading `DSH_…`) and the stack frames beneath them are set aside first. A host row that fails with an assertion is announced as `DSH_HOST_ASSEMBLY_FAILED <stage>: AssertionError [ERR_ASSERTION]: …` and thrown to the test as `HostAssemblyError`, so it is not this plugin's evidence. Unit, batch and authorization tests exercise the plugin without composing a host, so their assertion failures remain product evidence even when other tests report a host fault.
-3. Otherwise a `DSH_HOST_ASSEMBLY_FAILED` line gives `NOT_VERIFIED` with the reason `upstream host failed to assemble before the plugin loaded`. The same line becomes the report's first failure.
-4. Otherwise a module resolution or syntax error gives `NOT_VERIFIED`, `test entry failed to load`.
-5. Otherwise the failure stays `NOT_VERIFIED` with an unattributed origin.
+3. Otherwise a `DSH_TEST_RUNTIME_REJECTED` line gives `NOT_VERIFIED` with the reason `test runtime rejected the installed closure` and stage `test-framework`. The runner prints it before booting any test: the installed host does not match the planned candidate version, a required `dsh-*` package disagrees with the host root, or a required module is missing. A mixed dependency closure is refused here instead of being tested against a different package set, and the refusal is never attributed to this plugin's assertions. The line also becomes the report's first failure.
+4. Otherwise a `DSH_HOST_ASSEMBLY_FAILED` line gives `NOT_VERIFIED` with the reason `upstream host failed to assemble before the plugin loaded`. The same line becomes the report's first failure.
+5. Otherwise a module resolution or syntax error gives `NOT_VERIFIED`, `test entry failed to load`.
+6. Otherwise the failure stays `NOT_VERIFIED` with an unattributed origin.
 
 The report's first failure is the earliest line that matches. A run that both announces a host fault and leaks a listener is therefore classified `INFRA_ERROR` while its first failure names the host marker.
 
@@ -133,5 +140,5 @@ After the workflow has been merged, open the workflow run in **Actions** and dow
 
 - **Terminal-state validation:** `aggregate` no longer trusts report counts alone. It validates every discovered target against exactly one report (`tag`/`version`/`commit` matching, plugin SHA present), rejects intermediate (`PREPARED`), unknown, missing, duplicate, or unexpected reports as infrastructure failures, and emits `complete=true` only when every target holds a terminal verdict. Gate flags (`has_incompatible`, `has_not_verified`) read the **effective** verdict — a cached `SKIPPED` run keeps the verdict it recorded — while `skipped_count` reports this run's cache hits separately.
 - **Delivery decoupled from testing:** `notify` delivers the effective verdict of cached results too. A combination whose issue was never created (first manual run, or a failed earlier notification) gets its issue on the next scheduled run; an identical already-delivered fingerprint stays `unchanged`. Re-delivery never re-runs the stock suite.
-- **Cache refresh under immutability:** save keys embed the result digest (`v2-<combo>-<resultDigest>`). Restores use the key prefix and `inspect` validates the restored report against the exact combination; a changed verdict saves a fresh entry and later runs pick the new verdict, without needing to overwrite an existing cache key.
+- **Cache refresh under immutability:** save keys embed the result digest (`v2-<combo>-<resultDigest>`). Restores use the key prefix and `inspect` validates the restored report against the exact combination and the exact entrypoint-probe identity; a changed verdict or a new/moved plugin source tag saves a fresh entry and later runs pick it, without needing to overwrite an existing cache key.
 - These fixes originated in the unmerged candidate; `schedule` activates only after merge to main. The 2026-11-22 revision adds future-version candidate execution and anomaly/recovery notifications. See the dated acceptance record for actual execution status.

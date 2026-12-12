@@ -62,7 +62,10 @@ try {
 	if (result.error) throw result.error;
 	process.exitCode = result.status ?? (result.signal ? 128 + constants.signals[result.signal] : 1);
 } catch (error) {
-	console.error(error.message);
+	// No test has been booted yet: the watcher must attribute this refusal to
+	// the runner/host closure, never to this plugin's assertions. The marker is
+	// the typed contract; the message stays the human-readable cause.
+	console.error(`DSH_TEST_RUNTIME_REJECTED: ${error?.message ?? error}`);
 	process.exitCode = 1;
 } finally {
 	if (scratch) rmSync(scratch, { recursive: true, force: true });

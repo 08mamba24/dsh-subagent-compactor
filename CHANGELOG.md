@@ -1,5 +1,16 @@
 # Changelog / 变更日志
 
+## Watcher review fixes / 巡检复审修复 (2026-12-12)
+
+- Give the entrypoint probe its own cache identity: the newest plugin `v*` source tag's name and resolved commit, plus the checkout SHA and dependency lock it reads. A newly published or moved source tag now invalidates the cached `entrypoints.latestTag` facts instead of serving the previous tag's result. `comboDigest` — the business combination and the `#102` aggregate binding — is byte-for-byte unchanged.
+  入口探查使用独立缓存身份：最新插件 `v*` 源码 tag 的名称与解析后的 commit，加上检出 SHA 与依赖锁。新增或移动源码 tag 会让缓存里的 `entrypoints.latestTag` 失效并重新探查，不再返回上一个 tag 的旧结果；`comboDigest`（业务组合与 `#102` 聚合绑定）保持完全不变。
+- Refuse entrypoint facts from a different installed host. `run` keeps the observed `hostVersion` for diagnosis but records both probes as `unavailable` with `HOST_VERSION_MISMATCH` (`HOST_VERSION_UNKNOWN` when the host package is unreadable), and the aggregate preserves `hostVersion` so a consumer binds the facts to their real host instead of the planned version.
+  拒绝把别的宿主上的入口事实归到计划版本：`run` 保留实际 `hostVersion` 供诊断，但把两个入口探测都记为 `unavailable` 与 `HOST_VERSION_MISMATCH`（宿主包不可读时为 `HOST_VERSION_UNKNOWN`）；聚合保留 `hostVersion`，消费方能把事实绑回真实宿主。
+- Print a typed `DSH_TEST_RUNTIME_REJECTED` line when the runner refuses the host before booting any test, and classify it `NOT_VERIFIED` / `test runtime rejected the installed closure` at stage `test-framework`. A mixed dependency closure is refused here instead of being tested against another package set.
+  runner 在任何测试启动前拒绝宿主时打印类型化 `DSH_TEST_RUNTIME_REJECTED` 行，判为 `NOT_VERIFIED` / `test runtime rejected the installed closure`，阶段为 `test-framework`；含混依赖闭包在这里被明确拒绝，而不是换一套包继续测。
+- Verified: rc.1 131/131, alpha.2 131/131, watcher/probe 53/53. A synthetic Git repository through the real `prepare`/`run`/`inspect` path keeps `comboDigest` identical while the probe digest moves for an added tag and for a moved tag; rc.1 requested against an alpha.2 module tree ends `NOT_VERIFIED` / `test-framework` with no attributable entrypoint facts.
+  验证：rc.1 131/131、alpha.2 131/131、巡检与探针 53/53。合成 Git 仓库走真实 `prepare`/`run`/`inspect` 路径：新增 tag 与移动 tag 时 `comboDigest` 不变而探查摘要变化；请求 rc.1 却提供 alpha.2 模块树时结果为 `NOT_VERIFIED` / `test-framework`，入口事实不可归因。
+
 ## Harness 0.3.0-rc.1 acceptance / 0.3.0-rc.1 兼容验收 (2026-12-12)
 
 - Adapt the stock test composition to the rc.1 host without dropping the old one: `stockComposition()` selects `dsh-tool-registry-native`, `dsh-session-store` and `dsh-session-data-persisted` when the installed tree provides them, and keeps `dsh-tool-executor-native` and `dsh-session` for rc.1–rc.5. The preset fixture gives the real compaction engine an explicit summary model instead of matching prompt text. rc.1 and rc.5 both run the full 131-test suite, so this is an adaptation, not a replacement.
