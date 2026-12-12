@@ -8,12 +8,14 @@ import { fileURLToPath } from "node:url";
 
 import {
 	alignEntrypoints,
+	alignProbeTag,
 	buildComboDigest,
 	buildProbeDigest,
 	classifyInstallFailure,
 	classifyRunnerResult,
 	extractSupportedVersions,
 	normalizeHarnessVersion,
+	refuseEntrypoints,
 	renderIssueBody,
 	selectUpstreamCandidates,
 } from "../scripts/lib/upstream-compat-core.mjs";
@@ -139,6 +141,46 @@ test("entrypoint facts are refused when the probe ran on a different host", () =
 	assert.deepEqual(aligned.latestTag, { tag: "v1.3.3", sha: "b".repeat(40), status: "unavailable", code: "HOST_VERSION_MISMATCH" });
 	assert.strictEqual(alignEntrypoints(probe, "0.2.3-alpha.2"), probe, "the planned host is returned unchanged");
 	assert.equal(alignEntrypoints({ ...probe, hostVersion: null }, "0.3.0-rc.1").current.code, "HOST_VERSION_UNKNOWN");
+});
+
+test("a runner closure refusal withdraws entrypoint facts measured on that closure", () => {
+	const probe = {
+		hostVersion: "0.3.0-rc.1",
+		current: { sha: "a".repeat(40), status: "ok", code: "OK" },
+		latestTag: { tag: "v1.3.3", sha: "b".repeat(40), status: "failed", code: "ERR_PACKAGE_PATH_NOT_EXPORTED" },
+	};
+	const refused = refuseEntrypoints(probe);
+	assert.equal(refused.hostVersion, "0.3.0-rc.1", "the observed host stays visible for diagnosis");
+	assert.deepEqual(refused.current, { sha: "a".repeat(40), status: "unavailable", code: "RUNTIME_CLOSURE_REJECTED" });
+	assert.deepEqual(
+		refused.latestTag,
+		{ tag: "v1.3.3", sha: "b".repeat(40), status: "unavailable", code: "ERR_PACKAGE_PATH_NOT_EXPORTED" },
+		"an earlier probe failure keeps its observed code but no longer claims attributable evidence",
+	);
+	const hostRefused = { ...probe, current: { ...probe.current, status: "unavailable", code: "HOST_VERSION_MISMATCH" } };
+	assert.equal(refuseEntrypoints(hostRefused).current.code, "HOST_VERSION_MISMATCH", "the more specific host refusal is preserved");
+});
+
+test("entrypoint facts filed under a different source tag than the prepared identity are refused", () => {
+	const probe = {
+		hostVersion: "0.3.0-rc.1",
+		current: { sha: "a".repeat(40), status: "ok", code: "OK" },
+		latestTag: { tag: "v1.3.4", sha: "e".repeat(40), status: "ok", code: "OK" },
+	};
+	assert.strictEqual(alignProbeTag(probe, { tag: "v1.3.4", sha: "e".repeat(40) }), probe, "the prepared tag is returned unchanged");
+	assert.deepEqual(
+		alignProbeTag(probe, { tag: "v1.3.4", sha: "d".repeat(40) }).latestTag,
+		{ tag: "v1.3.4", sha: "e".repeat(40), status: "unavailable", code: "PROBE_TAG_DRIFT" },
+		"a tag moved after prepare keeps its observed sha for diagnosis but is not filed under the prepared identity",
+	);
+	assert.equal(alignProbeTag(probe, null).latestTag.code, "PROBE_TAG_DRIFT", "a tag that appeared after a no-tag prepare is not covered by the probe identity");
+	assert.strictEqual(alignProbeTag(probe, undefined), probe, "a legacy plan without a prepared identity is not checked");
+	const probeFailed = { ...probe, latestTag: { tag: null, sha: null, status: "unavailable", code: "PROBE_FAILED" } };
+	assert.deepEqual(
+		alignProbeTag(probeFailed, { tag: "v1.3.4", sha: "e".repeat(40) }).latestTag,
+		{ tag: null, sha: null, status: "unavailable", code: "PROBE_FAILED" },
+		"a probe that produced no fact at all keeps its own diagnostic instead of being called tag drift",
+	);
 });
 
 test("a runner refusal before any test is a typed pre-boot refusal, never a business assertion", () => {
@@ -755,6 +797,71 @@ test("a probe on a different installed host is unavailable evidence for the plan
 		assert.equal(verdict.entrypoints[key].code, "HOST_VERSION_MISMATCH");
 	}
 	assert.equal(verdict.entrypoints.latestTag.tag, "v1.3.3", "the probed tag stays visible even when the facts are refused");
+});
+
+test("a closure refused after a matching-host probe withdraws the entrypoint facts", t => {
+	const { directory, modules, env } = taggedCandidateFixture(t);
+	/* The host root matches the planned version, so `alignEntrypoints` keeps
+	 * the probe's ENTRY_LOAD_OK; the refusal comes from a required dependency
+	 * whose version disagrees with that root. This is the mixed closure from
+	 * the #102 replay that still claimed `currentEntrypoint ENTRY_LOAD_OK`. */
+	writeFileSync(join(modules, "@deepseek-ai/dsh-llm/package.json"), JSON.stringify({ name: "@deepseek-ai/dsh-llm", version: "0.2.2-rc.5" }));
+	const prepare = spawnSync(process.execPath, [
+		join(directory, "scripts/upstream-compat.mjs"), "prepare",
+		"--version", "99.0.0-rc.1",
+		"--tag", "dsh-v99.0.0-rc.1",
+		"--commit", "a".repeat(40),
+		"--plugin-sha", "b".repeat(40),
+		"--scratch", directory,
+		"--report", join(directory, "prepare-mixed.json"),
+	], { encoding: "utf8", cwd: directory, env });
+	assert.equal(prepare.status, 0, prepare.stderr);
+	const report = join(directory, "mixed-report.json");
+	const result = spawnSync(process.execPath, [join(directory, "scripts/upstream-compat.mjs"), "run", "--plan", join(directory, "plan.json"), "--report", report], { encoding: "utf8", cwd: directory, env });
+	assert.equal(result.status, 0, result.stderr);
+	const verdict = JSON.parse(readFileSync(report, "utf8"));
+	assert.equal(verdict.classification, "NOT_VERIFIED", result.stdout);
+	assert.equal(verdict.reason, "test runtime rejected the installed closure");
+	assert.equal(verdict.stage, "test-framework");
+	assert.match(verdict.firstFailure, /DSH_TEST_RUNTIME_REJECTED: @deepseek-ai\/dsh-llm: expected 99\.0\.0-rc\.1, found 0\.2\.2-rc\.5/);
+	assert.equal(verdict.entrypoints.hostVersion, "99.0.0-rc.1", "the host root matches the plan, so only the closure check can catch this");
+	assert.equal(verdict.entrypoints.current.status, "unavailable", "a probe that ran on a refused closure is never ENTRY_LOAD_OK evidence");
+	assert.equal(verdict.entrypoints.current.code, "RUNTIME_CLOSURE_REJECTED");
+	assert.equal(verdict.entrypoints.latestTag.code, "RUNTIME_CLOSURE_REJECTED", "the tag probe ran against the same refused closure");
+});
+
+test("a source tag moved between prepare and run withdraws the latest-tag probe facts", t => {
+	const { directory, env } = taggedCandidateFixture(t);
+	const prepare = spawnSync(process.execPath, [
+		join(directory, "scripts/upstream-compat.mjs"), "prepare",
+		"--version", "99.0.0-rc.1",
+		"--tag", "dsh-v99.0.0-rc.1",
+		"--commit", "a".repeat(40),
+		"--plugin-sha", "b".repeat(40),
+		"--scratch", directory,
+		"--report", join(directory, "prepare.json"),
+	], { encoding: "utf8", cwd: directory, env });
+	assert.equal(prepare.status, 0, prepare.stderr);
+	const planned = JSON.parse(readFileSync(join(directory, "plan.json"), "utf8"));
+	assert.equal(planned.probeTag.tag, "v1.3.3");
+	/* Move the tag without moving HEAD: prepare keyed the report to the old
+	 * commit, so the run's probe must not file the new commit's facts under
+	 * that same probe identity. */
+	gitIn(directory, "commit", "--allow-empty", "--quiet", "-m", "retag target");
+	const retagTarget = gitIn(directory, "rev-parse", "HEAD");
+	gitIn(directory, "checkout", "--quiet", planned.probeTag.sha);
+	gitIn(directory, "tag", "-f", "v1.3.3", retagTarget);
+	const report = join(directory, "drift-report.json");
+	const result = spawnSync(process.execPath, [join(directory, "scripts/upstream-compat.mjs"), "run", "--plan", join(directory, "plan.json"), "--report", report], { encoding: "utf8", cwd: directory, env });
+	assert.equal(result.status, 0, result.stderr);
+	const verdict = JSON.parse(readFileSync(report, "utf8"));
+	assert.equal(verdict.classification, "COMPATIBLE", result.stdout);
+	assert.equal(verdict.entrypoints.current.status, "ok", "the checkout itself is unchanged and stays attributable");
+	assert.deepEqual(
+		verdict.entrypoints.latestTag,
+		{ tag: "v1.3.3", sha: retagTarget, status: "unavailable", code: "PROBE_TAG_DRIFT" },
+		"a tag moved after prepare keeps its observed commit for diagnosis, but is not filed under the prepared probe identity",
+	);
 });
 
 test("a hung runtime settles an infrastructure report and stops descendants before the job deadline", async t => {

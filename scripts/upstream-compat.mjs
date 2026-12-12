@@ -15,12 +15,14 @@ import { fileURLToPath } from "node:url";
 
 import {
 	alignEntrypoints,
+	alignProbeTag,
 	buildComboDigest,
 	buildProbeDigest,
 	classifyInstallFailure,
 	classifyRunnerResult,
 	evaluateTestEvidence,
 	extractSupportedVersions,
+	refuseEntrypoints,
 	sanitizeReportText,
 	sha256,
 	TERMINAL_CLASSIFICATIONS,
@@ -188,12 +190,17 @@ function unavailableEntrypoints(code) {
  */
 async function probeEntrypoints(plan) {
 	const output = join(dirname(plan.dependenciesDirectory), "entrypoints.json");
-	const result = await runCommand(process.execPath, [
+	const probeArgs = [
 		join(source, "scripts/probe-entrypoints.mjs"),
 		"--repo", source,
 		"--modules", join(plan.dependenciesDirectory, "node_modules"),
 		"--output", output,
-	], {
+	];
+	/* Pin the tag prepare keyed `probeDigest` by. Without the pin the probe
+	 * re-resolves "the latest tag" and a tag created between prepare and run
+	 * would file its facts under the prepared identity. */
+	if (plan.probeTag?.tag) probeArgs.push("--tag", plan.probeTag.tag);
+	const result = await runCommand(process.execPath, probeArgs, {
 		cwd: source,
 		env: safeEnvironment(plan.home),
 		timeoutMs: commandTimeout({}, 2 * 60_000),
@@ -313,13 +320,19 @@ async function run(args) {
 			outputTail: outputTail(install.output || install.error?.message || ""),
 		}, args.githubOutput);
 	}
-	const entrypoints = alignEntrypoints(await probeEntrypoints(plan), plan.version);
+	const probe = await probeEntrypoints(plan);
 	const runtime = await runCommand(process.execPath, [join(source, "scripts/test-installed-runtime.mjs"), "--modules", join(plan.dependenciesDirectory, "node_modules"), "--candidate-version", plan.version], {
 		cwd: source,
 		env: safeEnvironment(plan.home),
 		timeoutMs: commandTimeout(args, 6 * 60_000),
 	});
 	const result = classifyRunnerResult({ status: runtime.status, output: runtime.output, error: runtime.error });
+	/* The installed tree is only a witness for entrypoint facts when it is the
+	 * declared host closure. A runner refusal before boot proves it is not, so
+	 * an ENTRY_LOAD_OK measured on it must not be forwarded as evidence for
+	 * the planned version. */
+	const aligned = alignEntrypoints(alignProbeTag(probe, plan.probeTag), plan.version);
+	const entrypoints = result.reason === "test runtime rejected the installed closure" ? refuseEntrypoints(aligned) : aligned;
 	return saveReport(reportPath, {
 		...plan,
 		...result,

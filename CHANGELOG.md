@@ -1,5 +1,14 @@
 # Changelog / 变更日志
 
+## Watcher closure-attribution fix / 巡检闭包归因修复 (2026-12-12)
+
+- Withdraw entrypoint facts when the runner refuses the installed closure before booting any test. The host-root check cannot catch a required `dsh-*` dependency that disagrees with a matching root: `run` now records both `entrypoints.current` and `entrypoints.latestTag` as `unavailable` with `RUNTIME_CLOSURE_REJECTED` (a probe that had already failed keeps its observed code; `sha`/`tag`/`hostVersion` stay visible) instead of forwarding `ENTRY_LOAD_OK` without closure evidence.
+  运行器在启动任何测试前拒绝已安装闭包时撤回入口事实。宿主根版本检查抓不住“根版本正确、必需 `dsh-*` 依赖错配”的情形：`run` 现在把 `entrypoints.current` 与 `entrypoints.latestTag` 都记为 `unavailable` / `RUNTIME_CLOSURE_REJECTED`（更早的探查失败保留自己的错误码；`sha`/`tag`/`hostVersion` 仍可见），不再在没有闭包证据时转发 `ENTRY_LOAD_OK`。
+- Pin the entrypoint probe to the source tag `prepare` keyed `probeDigest` by, and refuse a `latestTag` fact whose tag/commit no longer matches that prepared identity (`PROBE_TAG_DRIFT`). This closes the prepare→run window the independent replay asked to verify; in the formal Actions job both steps share one isolated checkout, so no drift was observed.
+  入口探查固定到 `prepare` 计算 `probeDigest` 时使用的源码 tag；若 tag 或 commit 与准备好的身份不再一致，`latestTag` 记为 `PROBE_TAG_DRIFT`。这补上了独立回放要求核对的 prepare→run 窗口；正式 Actions 中两步共用同一个隔离检出，未观察到漂移。
+- Verified: watcher/probe 57/57 on Node 24.22.3; the new mixed-closure case runs the real `prepare`/`run` path against a Git checkout whose root host matches the plan while `dsh-llm` is rc.5, ends `NOT_VERIFIED` / `test-framework`, and records `RUNTIME_CLOSURE_REJECTED` for both entrypoint facts. A tag moved between `prepare` and `run` is recorded `PROBE_TAG_DRIFT` with the observed commit kept.
+  验证：Node 24.22.3 上巡检与探针 57/57；新增的混合闭包用例走真实 `prepare`/`run` 路径——Git 检出根宿主与计划一致、`dsh-llm` 为 rc.5——结果为 `NOT_VERIFIED` / `test-framework`，两个入口事实都记为 `RUNTIME_CLOSURE_REJECTED`。prepare 与 run 之间被移动的 tag 记为 `PROBE_TAG_DRIFT`，并保留实际观察到的 commit。
+
 ## Watcher review fixes / 巡检复审修复 (2026-12-12)
 
 - Give the entrypoint probe its own cache identity: the newest plugin `v*` source tag's name and resolved commit, plus the checkout SHA and dependency lock it reads. A newly published or moved source tag now invalidates the cached `entrypoints.latestTag` facts instead of serving the previous tag's result. `comboDigest` — the business combination and the `#102` aggregate binding — is byte-for-byte unchanged.

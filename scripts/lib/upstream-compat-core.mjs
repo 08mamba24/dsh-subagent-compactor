@@ -119,6 +119,49 @@ export function alignEntrypoints(entrypoints, expectedVersion) {
 	};
 }
 
+/**
+ * A runner that refused the installed closure before booting any test proved
+ * the module tree is not the declared host closure. Entry facts measured
+ * against that tree cannot be attributed to the planned version: the host
+ * root may match while a required dependency does not, so the host check
+ * alone cannot catch it. Every fact becomes `unavailable`; an `ok` probe is
+ * no longer ENTRY_LOAD_OK, a probe that had already failed keeps its own
+ * observed code, and sha/tag/hostVersion stay visible for diagnosis.
+ */
+export function refuseEntrypoints(entrypoints, code = "RUNTIME_CLOSURE_REJECTED") {
+	if (!entrypoints || typeof entrypoints !== "object") return entrypoints;
+	const refuse = (fact) => {
+		const value = fact && typeof fact === "object" ? fact : {};
+		const observed = typeof value.code === "string" && value.code.length > 0 ? value.code : null;
+		return { ...value, status: "unavailable", code: value.status === "ok" || observed === null ? code : observed };
+	};
+	return { ...entrypoints, current: refuse(entrypoints.current), latestTag: refuse(entrypoints.latestTag) };
+}
+
+/**
+ * The probe facts must describe the exact source tag prepare keyed the report
+ * by: `probeDigest` is built from it, so a fact for another tag would be
+ * served back under the prepared identity. `run` pins the tag name; this
+ * check still catches a tag that moved between prepare and run. A mismatch is
+ * recorded `unavailable` with the observed tag/sha kept for diagnosis, never
+ * silently dropped. `undefined` means a plan written before this field
+ * existed, so there is no prepared identity to bind.
+ */
+export function alignProbeTag(entrypoints, probeTag) {
+	if (!entrypoints || typeof entrypoints !== "object") return entrypoints;
+	if (probeTag === undefined) return entrypoints;
+	const latestTag = entrypoints.latestTag && typeof entrypoints.latestTag === "object" ? entrypoints.latestTag : {};
+	/* A fact that already claims nothing (the probe crashed, or the tag could
+	 * not be resolved) is not a tag-drift claim; keep its own diagnostic. */
+	if (latestTag.status !== "ok" && latestTag.status !== "failed") return entrypoints;
+	const expected = probeTag && typeof probeTag.tag === "string" && probeTag.tag.length > 0 ? probeTag : null;
+	const matches = expected === null
+		? latestTag.tag === null || latestTag.tag === undefined
+		: latestTag.tag === expected.tag && latestTag.sha === expected.sha;
+	if (matches) return entrypoints;
+	return { ...entrypoints, latestTag: { ...latestTag, status: "unavailable", code: "PROBE_TAG_DRIFT" } };
+}
+
 export function extractSupportedVersions(source) {
 	const text = String(source ?? "");
 	const versions = [];
