@@ -408,6 +408,19 @@ test("aggregate CLI preserves NOT_VERIFIED as a distinct non-compatible result",
 		mkdirSync(dirname(target), { recursive: true });
 		writeFileSync(target, JSON.stringify({ tag: `dsh-v0.2.2-${name}`, commit: "a".repeat(40), classification, reason, ...(classification === "SKIPPED" ? { previousClassification: "INCOMPATIBLE" } : {}) }));
 	}
+	/* One report exercises the typed fields; the other two predate them and
+	 * must be normalized to explicit `unknown`/`unavailable`, never dropped. */
+	const typed = join(reports, "rc1", "report.json");
+	const typedReport = JSON.parse(readFileSync(typed, "utf8"));
+	writeFileSync(typed, JSON.stringify({
+		...typedReport,
+		pluginSha: "b".repeat(40),
+		stage: "business-assertions",
+		entrypoints: {
+			current: { sha: "b".repeat(40), status: "ok", code: "OK" },
+			latestTag: { tag: "v1.3.3", sha: "c".repeat(40), status: "failed", code: "ERR_PACKAGE_PATH_NOT_EXPORTED" },
+		},
+	}));
 	const output = join(directory, "summary.json"), markdown = join(directory, "summary.md"), githubOutput = join(directory, "github-output.txt");
 	const result = spawnSync(process.execPath, [
 		join(repository, "scripts/upstream-compat.mjs"), "aggregate",
@@ -426,6 +439,17 @@ test("aggregate CLI preserves NOT_VERIFIED as a distinct non-compatible result",
 	 * whose cached verdict was INCOMPATIBLE, so the gate must stay red. */
 	assert.match(readFileSync(githubOutput, "utf8"), /has_incompatible=true/);
 	assert.match(readFileSync(githubOutput, "utf8"), /skipped_count=1/);
+	const byTag = Object.fromEntries(aggregate.reports.map(report => [report.tag, report]));
+	assert.equal(byTag["dsh-v0.2.2-rc1"].stage, "business-assertions");
+	assert.deepEqual(byTag["dsh-v0.2.2-rc1"].entrypoints, {
+		current: { sha: "b".repeat(40), status: "ok", code: "OK" },
+		latestTag: { tag: "v1.3.3", sha: "c".repeat(40), status: "failed", code: "ERR_PACKAGE_PATH_NOT_EXPORTED" },
+	});
+	assert.equal(byTag["dsh-v0.2.2-rc3"].stage, "unknown", "an older report must not invent a stage");
+	assert.deepEqual(byTag["dsh-v0.2.2-rc3"].entrypoints, {
+		current: { sha: null, status: "unavailable", code: "UNRECORDED" },
+		latestTag: { tag: null, sha: null, status: "unavailable", code: "UNRECORDED" },
+	});
 });
 
 test("prepare CLI uses the exact stock host closure and records runner support", t => {
@@ -434,7 +458,7 @@ test("prepare CLI uses the exact stock host closure and records runner support",
 	const fakeNpm = join(bin, "npm");
 	writeFileSync(fakeNpm, "#!/bin/sh\nprintf '%s\\n' '{\"lockfileVersion\":3,\"packages\":{}}' > package-lock.json\n");
 	chmodSync(fakeNpm, 0o755);
-	for (const [version, expected] of [["0.2.2-rc.1", true], ["0.2.2-rc.5", true], ["0.2.3-alpha.2", false], ["99.0.0-rc.1", false]]) {
+	for (const [version, expected] of [["0.2.2-rc.1", true], ["0.2.2-rc.5", true], ["0.3.0-rc.1", true], ["0.2.3-alpha.2", false], ["99.0.0-rc.1", false]]) {
 		const scratch = join(directory, version), report = join(scratch, "report.json");
 		const result = spawnSync(process.execPath, [
 			join(repository, "scripts/upstream-compat.mjs"), "prepare",
@@ -448,7 +472,7 @@ test("prepare CLI uses the exact stock host closure and records runner support",
 		assert.equal(result.status, 0, result.stderr);
 		const plan = JSON.parse(readFileSync(join(scratch, "plan.json"), "utf8"));
 		assert.deepEqual(plan.dependencies, { "@deepseek-ai/dsh": version }, "the candidate host must select its own vendor versions instead of mixing old devDependencies");
-		assert.deepEqual(plan.runnerSupportedVersions, ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5"]);
+		assert.deepEqual(plan.runnerSupportedVersions, ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1"]);
 		assert.equal(plan.runnerSupportsVersion, expected);
 	}
 });
@@ -457,7 +481,7 @@ test("prepare CLI uses the exact stock host closure and records runner support",
 function candidateFixture(t) {
 	const directory = temporary(t), modules = join(directory, "dependencies/node_modules");
 	for (const part of ["scripts/lib", "test", "bin", "home"]) mkdirSync(join(directory, part), { recursive: true });
-	for (const file of ["scripts/test-installed-runtime.mjs", "scripts/upstream-compat.mjs", "scripts/lib/upstream-compat-core.mjs"])
+	for (const file of ["scripts/test-installed-runtime.mjs", "scripts/upstream-compat.mjs", "scripts/lib/upstream-compat-core.mjs", "scripts/probe-entrypoints.mjs"])
 		copyFileSync(join(repository, file), join(directory, file));
 	writeFileSync(join(directory, "package.json"), JSON.stringify({ type: "module" }));
 	writeFileSync(join(directory, "index.js"), "");

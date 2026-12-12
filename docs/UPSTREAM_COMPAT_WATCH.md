@@ -29,9 +29,21 @@ An exact GitHub Actions cache key stores the prior classified report. A matching
 
 The compatibility job has read-only repository permission and checks out with persisted Git credentials disabled. It receives no user credentials. Public dependency locks and installs use a fresh HOME and empty npm configuration; package lifecycle scripts are disabled. The stock suite then uses the repository's `scripts/test-installed-runtime.mjs`, which creates isolated temporary DSH_HOME, DSH_AGENTS_HOME and JSONL state. Runtime integration tests route model calls to their loopback synthetic endpoint.
 
-Candidates install exactly `@deepseek-ai/dsh@<discovered version>` and let that host select its Cordis, Loader and auth dependency closure. The generated lock binds the full resolved tree; old plugin development pins are not mixed into a newer host. Reports include the host and core vendor/service versions. The workflow uses Node 24.22.3 for the alpha.2 floor. Fixed CI separately preserves rc.1–rc.5 and runs the checked-in alpha.2 host lock; the watcher does not edit either gate.
+Candidates install exactly `@deepseek-ai/dsh@<discovered version>` and let that host select its Cordis, Loader and auth dependency closure. The generated lock binds the full resolved tree; old plugin development pins are not mixed into a newer host. Reports include the host and core vendor/service versions. The workflow uses Node 24.22.3 for the alpha.2 floor. Fixed CI separately preserves rc.1–rc.5 and runs the checked-in alpha.2 and 0.3.0-rc.1 host locks; the watcher does not edit either gate.
 
-The fixed runner and CI matrix cover rc.1–rc.5. The watcher supplies `--candidate-version <exact discovered version>` and attempts the complete suite even for a future rc.6, rc.7, or later tag. The runner verifies the installed version matches that candidate and that every required dsh package agrees before testing. A new tag does not require a manual allowlist edit. `runnerSupportedVersions` and `runnerSupportsVersion` in the plan describe the fixed baseline; they do not prevent candidate execution.
+The fixed runner and CI matrix cover rc.1–rc.5 plus the locked 0.3.0-rc.1 tree. rc.1 is installed from `@deepseek-ai/dsh` rather than the matrix devDependency pins because its published closure no longer ships `dsh-tool-executor-native`. The watcher supplies `--candidate-version <exact discovered version>` and attempts the complete suite even for a future rc.6, rc.7, or later tag. The runner verifies the installed version matches that candidate and that every required dsh package agrees before testing. A new tag does not require a manual allowlist edit. `runnerSupportedVersions` and `runnerSupportsVersion` in the plan describe the fixed baseline; they do not prevent candidate execution.
+
+### Report stages and entrypoint facts
+
+Every report carries two fields beyond the verdict. They are additive; a cached report written before them is normalized to explicit `unknown`/`unavailable`, never dropped.
+
+| Field | Values | Meaning |
+| --- | --- | --- |
+| `stage` | `install`, `test-framework`, `business-assertions`, `unknown` | Where the candidate stopped. `install` = dependency resolution; `test-framework` = the runner, fixture or host never reached this plugin's assertions; `business-assertions` = the suite executed. A stage is an attribution, not a severity. |
+| `entrypoints.current` | `{ sha, status, code }` | Whether the checkout under test (`git archive HEAD`) loads its package entry against the installed host. `status` is `ok`, `failed` or `unavailable`. |
+| `entrypoints.latestTag` | `{ tag, sha, status, code }` | The same probe for the highest `v*` source tag, or an explicit tag. A failed tag is a fact about that tag, never a regression of `current`. |
+
+The probes import the real entry with its peer packages but do not mount the plugin. An entry that needs a Cordis context can therefore fail here without that being a product verdict, and `entrypoints` never changes `classification`. The `entrypoints.json` artifact holds the same facts for the compatibility job, and the locked rc.1 CI job uploads its own `entrypoints-rc1` artifact.
 
 The report has three substantive outcomes:
 
@@ -104,7 +116,18 @@ node scripts/discover-upstream.mjs \
   --output /tmp/dsh-upstream-discovery.json
 ```
 
-After the workflow has been merged, open the workflow run in **Actions** and download `upstream-compat-summary`. Its JSON is the machine-readable verdict; its Markdown is also written to the run summary. Per-version artifacts contain the dependency manifest, lockfile, plan, and detailed report.
+Probe the checkout and its latest source tag against one installed host. This
+writes only a JSON file and never mounts the plugin:
+
+```sh
+node scripts/probe-entrypoints.mjs \
+  --repo "$PWD" \
+  --modules /absolute/installed/node_modules \
+  --current origin/main \
+  --output /tmp/entrypoints.json
+```
+
+After the workflow has been merged, open the workflow run in **Actions** and download `upstream-compat-summary`. Its JSON is the machine-readable verdict; its Markdown is also written to the run summary. Per-version artifacts contain the dependency manifest, lockfile, plan, entrypoint probe, and detailed report.
 
 ## Result validation and delivery (2026-11-13 review fixes)
 

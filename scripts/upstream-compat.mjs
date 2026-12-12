@@ -10,7 +10,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -142,13 +142,61 @@ function packageDependencies(version) {
 
 function baseReport(args) {
 	return {
-		schemaVersion: 1,
+		schemaVersion: 2,
 		tag: args.tag,
 		version: args.version,
 		commit: args.commit,
 		pluginSha: args.pluginSha,
 		runUrl: args.runUrl || null,
 	};
+}
+
+/* Failure stages are deliberately coarse: they say WHERE a candidate stopped,
+ * not how bad it is. A dependency that cannot resolve never reached the test
+ * framework; a host or fixture that could not assemble never reached this
+ * plugin's assertions. Only executed assertions carry a product verdict. */
+const TEST_FRAMEWORK_REASONS = new Set([
+	"runner unsupported",
+	"runner failed to start",
+	"runner produced no test evidence",
+	"test entry failed to load",
+	"upstream host failed to assemble before the plugin loaded",
+	"test fixture leaked its HTTP listeners",
+]);
+
+function stageFor(result) {
+	return TEST_FRAMEWORK_REASONS.has(result.reason) ? "test-framework" : "business-assertions";
+}
+
+/** Typed placeholder for a run that could not probe an entry at all. */
+function unavailableEntrypoints(code) {
+	return {
+		current: { sha: null, status: "unavailable", code },
+		latestTag: { tag: null, sha: null, status: "unavailable", code },
+	};
+}
+
+/**
+ * Record two separate facts: whether this checkout's entry loads, and whether
+ * the latest release tag's entry loads, on the same installed host. The tag
+ * probe is not a verdict about the checkout under test; it exists so a broken
+ * historical tag cannot be attributed to the current main in `reports[]`.
+ */
+async function probeEntrypoints(plan) {
+	const output = join(dirname(plan.dependenciesDirectory), "entrypoints.json");
+	const result = await runCommand(process.execPath, [
+		join(source, "scripts/probe-entrypoints.mjs"),
+		"--repo", source,
+		"--modules", join(plan.dependenciesDirectory, "node_modules"),
+		"--output", output,
+	], {
+		cwd: source,
+		env: safeEnvironment(plan.home),
+		timeoutMs: commandTimeout({}, 2 * 60_000),
+	});
+	if (result.error || result.status !== 0 || !existsSync(output)) return unavailableEntrypoints("PROBE_FAILED");
+	try { return JSON.parse(readFileSync(output, "utf8")); }
+	catch { return unavailableEntrypoints("PROBE_INVALID"); }
 }
 
 async function prepare(args) {
@@ -176,6 +224,8 @@ async function prepare(args) {
 		return saveReport(reportPath, {
 			...common,
 			...result,
+			stage: "install",
+			entrypoints: unavailableEntrypoints("HOST_NOT_INSTALLED"),
 			firstFailure: firstFailure(install.output || install.error?.message),
 			outputTail: outputTail(install.output || install.error?.message || ""),
 		}, args.githubOutput);
@@ -243,11 +293,14 @@ async function run(args) {
 		return saveReport(reportPath, {
 			...plan,
 			...result,
+			stage: "install",
+			entrypoints: unavailableEntrypoints("HOST_NOT_INSTALLED"),
 			testedAt: new Date().toISOString(),
 			firstFailure: firstFailure(install.output || install.error?.message),
 			outputTail: outputTail(install.output || install.error?.message || ""),
 		}, args.githubOutput);
 	}
+	const entrypoints = await probeEntrypoints(plan);
 	const runtime = await runCommand(process.execPath, [join(source, "scripts/test-installed-runtime.mjs"), "--modules", join(plan.dependenciesDirectory, "node_modules"), "--candidate-version", plan.version], {
 		cwd: source,
 		env: safeEnvironment(plan.home),
@@ -257,6 +310,8 @@ async function run(args) {
 	return saveReport(reportPath, {
 		...plan,
 		...result,
+		stage: stageFor(result),
+		entrypoints,
 		candidateRuntime: !plan.runnerSupportsVersion,
 		testedAt: new Date().toISOString(),
 		installedVersions: installedVersions(plan.dependenciesDirectory, plan.dependencies),
@@ -314,6 +369,44 @@ function findReports(directory) {
 		else if (entry.name === "report.json" && statSync(path).isFile()) reports.push({ path, report: JSON.parse(readFileSync(path, "utf8")) });
 	}
 	return reports;
+}
+
+/* Typed report fields. A cached report written before these fields existed is
+ * normalized to an explicit `unknown`/`unavailable`; it never borrows the
+ * current run's evidence, and it never disappears from `reports[]`. */
+const REPORT_STAGES = new Set(["install", "test-framework", "business-assertions"]);
+const ENTRYPOINT_STATUSES = new Set(["ok", "failed", "unavailable"]);
+
+function entrypointFact(value, fallbackSha) {
+	const sha = /^[a-f0-9]{40}$/i.test(String(value?.sha ?? "")) ? String(value.sha).toLowerCase()
+		: /^[a-f0-9]{40}$/i.test(String(fallbackSha ?? "")) ? String(fallbackSha).toLowerCase() : null;
+	return {
+		sha,
+		status: ENTRYPOINT_STATUSES.has(value?.status) ? value.status : "unavailable",
+		code: typeof value?.code === "string" && value.code.length > 0 ? sanitizeReportText(value.code, 80) : "UNRECORDED",
+	};
+}
+
+function normalizeEntrypoints(report) {
+	const value = report?.entrypoints && typeof report.entrypoints === "object" ? report.entrypoints : {};
+	const latestTag = value.latestTag && typeof value.latestTag === "object" ? value.latestTag : {};
+	return {
+		current: entrypointFact(value.current, report?.pluginSha),
+		latestTag: {
+			tag: typeof latestTag.tag === "string" && latestTag.tag.length > 0 ? sanitizeReportText(latestTag.tag, 120) : null,
+			...entrypointFact(latestTag, null),
+		},
+	};
+}
+
+function normalizeReport(item) {
+	const report = item.report;
+	return {
+		artifactPath: item.path,
+		...report,
+		stage: REPORT_STAGES.has(report.stage) ? report.stage : "unknown",
+		entrypoints: normalizeEntrypoints(report),
+	};
 }
 
 function aggregate(args) {
@@ -392,7 +485,7 @@ function aggregate(args) {
 			firstFailure: faults.map(({ problem }) => problem).join(", "),
 		};
 	});
-	const value = { capturedAt: new Date().toISOString(), expectedCount, reportCount: reports.length, complete, ...(problems.length > 0 ? { problems } : {}), counts, effectiveCounts, reports: reports.map(item => ({ artifactPath: item.path, ...item.report })), notificationReports };
+	const value = { capturedAt: new Date().toISOString(), expectedCount, reportCount: reports.length, complete, ...(problems.length > 0 ? { problems } : {}), counts, effectiveCounts, reports: reports.map(normalizeReport), notificationReports };
 	writeFileSync(absolute(args.output, "output"), JSON.stringify(value, null, 2) + "\n");
 	const lines = [
 		"# Upstream compatibility watch",

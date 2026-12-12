@@ -22,7 +22,7 @@
  * Modules resolve from a stock rc.1 or rc.2 tree linked at ./node_modules.
  */
 import test, { after } from "node:test";
-import { HostAssemblyError, INERT_MODULE, disposeComposition, inertHost, loadDeepSeekAuth, releaseLeakedFixtureListeners, reportHostAssemblyFailure, skipIfHostUnassembled, startActivation, trackFixtureListener } from "./runtime-fixture.mjs";
+import { stockComposition, HostAssemblyError, INERT_MODULE, disposeComposition, inertHost, loadDeepSeekAuth, releaseLeakedFixtureListeners, reportHostAssemblyFailure, skipIfHostUnassembled, startActivation, trackFixtureListener } from "./runtime-fixture.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";
@@ -105,38 +105,13 @@ function createFakeMessagesServer() {
  * and throw the fixture's own error in place of the host's.
  */
 async function bootComposition(baseURL, storageRoot, { resumeInactive = false, hostModules = {}, pluginModule } = {}) {
-	const modules = {};
 	const ctx = new Context();
 	// The host step in progress; cleared once the host is up and this plugin is what is under test.
 	let stage = "";
 	try {
-		for (const moduleName of [
-			"@deepseek-ai/cordis-plugin-timer",
-			"@deepseek-ai/dsh-llm",
-			"@deepseek-ai/dsh-llm-deepseek-api-key",
-			"@deepseek-ai/dsh-system-prompt",
-			"@deepseek-ai/dsh-tools",
-			"@deepseek-ai/dsh-tool-executor-native",
-			"@deepseek-ai/dsh-commands",
-			"@deepseek-ai/dsh-fs-local",
-			"@deepseek-ai/dsh-session",
-			"@deepseek-ai/dsh-session-projection",
-			"@deepseek-ai/dsh-session-persistence-jsonl",
-			"@deepseek-ai/dsh-session-query",
-			"@deepseek-ai/dsh-token-meter",
-			"@deepseek-ai/dsh-compaction-basic",
-			"@deepseek-ai/dsh-agent",
-			"@deepseek-ai/dsh-agent-loop",
-			"@deepseek-ai/dsh-working-directory",
-			"@deepseek-ai/dsh-subagent",
-			"@deepseek-ai/dsh-subagent-spawn-in-process"
-		]) {
-			stage = `import ${moduleName}`;
-			modules[moduleName] = hostModules[moduleName] ?? await import(moduleName);
-		}
 		stage = "import @deepseek-ai/dsh-deepseek-auth";
 		const deepSeekAuth = hostModules["@deepseek-ai/dsh-deepseek-auth"] ?? await loadDeepSeekAuth();
-		if (deepSeekAuth) modules["@deepseek-ai/dsh-deepseek-auth"] = deepSeekAuth;
+		const { tools, sessions, providers } = stockComposition();
 		const rows = [
 			["@deepseek-ai/cordis-plugin-timer", {}],
 			["@deepseek-ai/dsh-llm", {}],
@@ -144,23 +119,25 @@ async function bootComposition(baseURL, storageRoot, { resumeInactive = false, h
 			["@deepseek-ai/dsh-llm-deepseek-api-key", { baseURL, defaultContextWindow: 200000 }],
 			["@deepseek-ai/dsh-system-prompt", { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: "You are the integration test worker." }],
 			["@deepseek-ai/dsh-tools", {}],
-			["@deepseek-ai/dsh-tool-executor-native", {}],
+			[`@deepseek-ai/${tools}`, {}],
 			["@deepseek-ai/dsh-commands", {}],
 			["@deepseek-ai/dsh-fs-local", {}],
-			["@deepseek-ai/dsh-session", {}],
-			["@deepseek-ai/dsh-session-projection", {}],
+			[`@deepseek-ai/${sessions}`, {}],
 			["@deepseek-ai/dsh-session-persistence-jsonl", { root: storageRoot, compression: "none" }],
+			...providers.map((name) => [`@deepseek-ai/${name}`, {}]),
+			["@deepseek-ai/dsh-session-projection", {}],
 			["@deepseek-ai/dsh-session-query", {}],
 			["@deepseek-ai/dsh-token-meter", {}],
 			["@deepseek-ai/dsh-compaction-basic", { auto: false }],
 			["@deepseek-ai/dsh-agent", {}],
-			["@deepseek-ai/dsh-agent-loop", { agents: [] }],
+			["@deepseek-ai/dsh-agent-loop", {}],
 			["@deepseek-ai/dsh-working-directory", {}],
 			["@deepseek-ai/dsh-subagent", { maxDepth: 3 }],
 			["@deepseek-ai/dsh-subagent-spawn-in-process", {}]
 		];
 		for (const [moduleName, config] of rows) {
-			const module = modules[moduleName];
+			stage = `import ${moduleName}`;
+			const module = hostModules[moduleName] ?? await import(moduleName);
 			stage = `mount ${moduleName}`;
 			await ctx.plugin(module.default ?? module, config);
 		}

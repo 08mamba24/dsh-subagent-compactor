@@ -1,5 +1,18 @@
 # Changelog / 变更日志
 
+## Harness 0.3.0-rc.1 acceptance / 0.3.0-rc.1 兼容验收 (2026-12-12)
+
+- Adapt the stock test composition to the rc.1 host without dropping the old one: `stockComposition()` selects `dsh-tool-registry-native`, `dsh-session-store` and `dsh-session-data-persisted` when the installed tree provides them, and keeps `dsh-tool-executor-native` and `dsh-session` for rc.1–rc.5. The preset fixture gives the real compaction engine an explicit summary model instead of matching prompt text. rc.1 and rc.5 both run the full 131-test suite, so this is an adaptation, not a replacement.
+  原版测试装配适配 rc.1 且不丢旧宿主：`stockComposition()` 在安装树提供新包时选用 `dsh-tool-registry-native`、`dsh-session-store` 与 `dsh-session-data-persisted`，rc.1–rc.5 仍用 `dsh-tool-executor-native` 与 `dsh-session`。Preset 夹具给真实压缩引擎显式摘要模型，不再靠匹配提示词。rc.1 与 rc.5 均跑满 131 个用例，属于适配而非替换。
+- Add a locked `0.3.0-rc.1` host-closure job to fixed CI and the runner's supported baseline. The rc.1 job installs `@deepseek-ai/dsh` because the published closure no longer ships the old executor package, which is why the rc.1–rc.5 matrix pin cannot test rc.1.
+  固定 CI 增加锁定 `0.3.0-rc.1` 宿主闭包任务，并把 rc.1 纳入 runner 受支持基线。rc.1 任务安装 `@deepseek-ai/dsh`：发布闭包已不含旧 executor 包，因此 rc.1–rc.5 矩阵的依赖钉法无法测试 rc.1。
+- Record where a candidate stopped (`stage` = `install`, `test-framework` or `business-assertions`) and probe the package entry of the checkout and the latest source tag separately (`entrypoints.current` / `entrypoints.latestTag`, each `sha`/`status`/`code`, the tag also carries `tag`). The probe imports the real entry against the installed host; a failed tag is never reported as a failure of `current`. Aggregate normalizes older cached reports to explicit `unknown`/`unavailable` rather than dropping the fields.
+  报告记录候选停在哪一阶段（`stage` = `install`、`test-framework` 或 `business-assertions`），并分别探测当前检出与最新源码 tag 的包入口（`entrypoints.current` / `entrypoints.latestTag`，各含 `sha`/`status`/`code`，tag 另含 `tag`）。探针在已安装宿主上导入真实入口；tag 失败不会被算作 `current` 失败。聚合会把旧缓存报告归一为显式的 `unknown`/`unavailable`，而不是丢掉字段。
+- Verified on the exact `0.3.0-rc.1` npm closure: 131/131 stock tests; old-host regression on a matching `0.2.2-rc.5` closure 131/131; watcher and probe contracts 47/47; `current` entry (origin/main `da06e5d`) loads, `v1.3.3` fails with `ERR_PACKAGE_PATH_NOT_EXPORTED` for its removed `./brand` import.
+  在精确 `0.3.0-rc.1` npm 闭包上验证：原版测试 131/131；同款 `0.2.2-rc.5` 闭包旧宿主回归 131/131；巡检与探针契约 47/47；`current` 入口（origin/main `da06e5d`）可加载，`v1.3.3` 因已移除的 `./brand` 导入报 `ERR_PACKAGE_PATH_NOT_EXPORTED`。
+- Source branch only; no merge, release, installed-plugin update, market change or Desktop restart is performed.
+  仅为源码分支；未合并、发布、更新已安装插件、改动市场或重启 Desktop。
+
 ## Host assembly patrol attribution / 宿主装配失败的巡检归因 (2026-11-24)
 
 - Attribute a candidate whose published host fails before the plugin is loaded to the host. Test fixtures announce the failing host row with `DSH_HOST_ASSEMBLY_FAILED <stage>`, throw `HostAssemblyError` in its place, and the watcher classifies the run `NOT_VERIFIED` with that line as the first failure instead of waiting for the deadline and reporting `INFRA_ERROR`.
