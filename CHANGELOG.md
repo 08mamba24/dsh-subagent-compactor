@@ -1,5 +1,12 @@
 # Changelog / 变更日志
 
+## 1.3.4 — 2026-12-14 (Git tag / Git 标签)
+
+- Install `https://github.com/08mamba24/dsh-subagent-compactor.git#v1.3.4` for Harness 0.3.0-rc.1. The command now imports the public API to avoid the removed `./brand` subpath. `/subagent-compact-all` runs a batch without arguments.
+  Harness 0.3.0-rc.1 请安装 `https://github.com/08mamba24/dsh-subagent-compactor.git#v1.3.4`。命令改用公开接口，解决旧版依赖已移除的 `./brand` 导出导致的加载错误。新增无参数批量命令 `/subagent-compact-all`。
+- The [reviewed code](https://github.com/08mamba24/dsh-subagent-compactor/commit/818eced0026d3077c0e74b125d82b94db0e11f72) passed 131 isolated tests on 0.3.0-rc.1. The [CI matrix](https://github.com/08mamba24/dsh-subagent-compactor/actions/runs/48992213808) includes 0.2.2-rc.1 through rc.5 and 0.2.3-alpha.2. Desktop GUI acceptance remains open for 0.3.0-rc.1.
+  [已评审代码](https://github.com/08mamba24/dsh-subagent-compactor/commit/818eced0026d3077c0e74b125d82b94db0e11f72)在 0.3.0-rc.1 上通过 131 项隔离测试。[CI 矩阵](https://github.com/08mamba24/dsh-subagent-compactor/actions/runs/48992213808)也覆盖 0.2.2-rc.1 至 rc.5 和 0.2.3-alpha.2。0.3.0-rc.1 的 Desktop 图形界面仍待验收。
+
 ## Watcher closure-attribution fix / 巡检闭包归因修复 (2026-12-12)
 
 - Withdraw entrypoint facts when the runner refuses the installed closure before booting any test. The host-root check cannot catch a required `dsh-*` dependency that disagrees with a matching root: `run` now records both `entrypoints.current` and `entrypoints.latestTag` as `unavailable` with `RUNTIME_CLOSURE_REJECTED` (a probe that had already failed keeps its observed code; `sha`/`tag`/`hostVersion` stay visible) instead of forwarding `ENTRY_LOAD_OK` without closure evidence.
@@ -68,7 +75,7 @@
 - Deduplicate results and anomaly issues, close recovered issues, and allow an explicit manual notification run on main. PR runs have read-only permissions. Daily installations and published tags remain operator-managed.
   结果和异常 issue 去重，恢复后关闭；main 上可明确选择手动通知，PR 运行仅有只读权限。日用安装和发布标签仍由 operator 管理。
 
-## 1.3.4 — Unreleased / 未发布 (2026-11-21)
+## Batch command / 批量命令 (2026-11-21)
 
 - Add `/subagent-compact-all`, a no-argument entry point for the existing batch operation. It uses the stock UI path that releases the input box during execution; no application patch is required.
   新增无参数批量入口 `/subagent-compact-all`，复用原版 UI 在命令执行期间释放输入框的路径，无需修改应用源码。
@@ -76,8 +83,8 @@
   命令处理函数等待整批完成后返回真实结果，授权、容量等待、取消、目标锁和摘要溯源均复用已有批量路径。
 - Preserve `/subagent-compact` listing, single-ID compaction, and `all` / `--all` aliases with their input descriptor and existing host waiting behavior.
   保留 `/subagent-compact` 裸命令列表、单 ID 压缩及 `all` / `--all` 别名，保留其参数声明及宿主原有等待行为。
-- This entry describes the source branch, not a published tag or an installed update. Validation status is tracked in [docs/VALIDATION.md](docs/VALIDATION.md).
-  本条记录描述源码分支，不代表已发布 tag 或已更新安装；验证进度见 [docs/VALIDATION.md](docs/VALIDATION.md)。
+- See the [validation record](docs/VALIDATION.md) for the original batch command tests.
+  批量命令最初的测试结果见[验证记录](docs/VALIDATION.md)。
 
 ## 1.3.3 — 2026-11-14 (Git tag / Git 标签)
 

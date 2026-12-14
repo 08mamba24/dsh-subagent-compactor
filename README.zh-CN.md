@@ -4,9 +4,9 @@
 
 在 DSH Desktop 的父会话中，手动压缩**直接子智能体**的历史——仍 live 的直接压缩；已结算的*可续接*子智能体会先被唤醒恢复再压缩。插件调用子智能体已有的压缩引擎，压缩后仍可用原 session ID 继续对话。
 
-**状态：v1.3.3 已于 2026-11-14 合入并推送 tag。** 支持原版 Harness **0.2.2-rc.1 与 0.2.2-rc.2**，无需修改 Desktop 应用源码。此前 1.3.2 与 rc.2 不兼容；这两个运行时均请使用 v1.3.3。
+**Harness 0.3.0-rc.1 请安装 v1.3.4。** 新版使用公开的命令接口。旧版 v1.3.3 依赖的 `./brand` 导出已在这个宿主版本移除，因而无法加载。
 
-当前源码分支为**尚未发布的 1.3.4** 新增 `/subagent-compact-all`。`v1.3.3` tag 尚不包含该命令；下方安装来源仍指向已发布版本。
+在父会话输入 `/subagent-compact-all` 即可批量压缩直接子成员的历史记录，无需修改 Desktop 应用源码。
 
 ## 安装
 
@@ -14,11 +14,12 @@
 
 | 版本 | Git 来源 |
 | --- | --- |
-| **推荐：1.3.3，支持 rc.1 与 rc.2** | `https://github.com/08mamba24/dsh-subagent-compactor.git#v1.3.3` |
+| **推荐，适用于 Harness 0.3.0-rc.1 和 0.2.2-rc.1 至 rc.5** | `https://github.com/08mamba24/dsh-subagent-compactor.git#v1.3.4` |
+| 旧版，适用于 Harness 0.2.2-rc.1 和 0.2.2-rc.2 | `https://github.com/08mamba24/dsh-subagent-compactor.git#v1.3.3` |
 | 已发布 1.0.1，压缩单个 live 子成员 | `https://github.com/08mamba24/dsh-subagent-compactor.git#v1.0.1` |
-| 此前 1.3.2 源码，仅限 rc.1 | `https://github.com/08mamba24/dsh-subagent-compactor.git#20981ebade6a260bd4a497916b450baeebe5372d` |
+| 此前 1.3.2 源码，仅限 Harness 0.2.2-rc.1 | `https://github.com/08mamba24/dsh-subagent-compactor.git#20981ebade6a260bd4a497916b450baeebe5372d` |
 
-`v1.3.3` tag 固定到已审查的插件代码 [`7117d438`](https://github.com/08mamba24/dsh-subagent-compactor/commit/7117d438947f19fcc12abd374ce86746079031b9)。通过 Git 安装分发，未发布 npm 包或创建 GitHub Release。推送 tag 不会自动升级已有的 Desktop 安装。
+请使用 [v1.3.4 Git 标签](https://github.com/08mamba24/dsh-subagent-compactor/tree/v1.3.4)安装。本项目通过 Git 分发，不在 npm 或 GitHub Releases 上传安装包。发布标签不会自动升级已有的 Desktop 安装。
 
 确认 `@local/dsh-subagent-compactor` 已启用且版本正确。替换已有安装后，完整退出并重新打开 Desktop，让新命令定义生效。如果此前从本地目录安装过同名包，先移除旧安装来源，再添加 Git 来源。
 
@@ -37,7 +38,7 @@ Desktop 插件管理器负责应用插件的 bundle 配置。无需手改 profil
 
 - **`/subagent-compact` 不带参数：**列出父会话的持久化直接子成员目录，标注 `live` 或 `persisted (not loaded)`。列表是即时观察，不会预留目标。
 - **`/subagent-compact <id>`：**压缩该直接子成员。仍 live 的成员走空闲窗口压缩（默认 `waitForIdle: true`）；已结算的*可续接*成员会先被恢复——插件发送一条真实的维护唤醒消息，在恢复边沿完成压缩，唤醒消息随后由一轮正常对话回应。无法恢复的成员（一次性、外部、持久状态不完整）返回明确拒绝，如 `not-resumable`。
-- **`/subagent-compact-all`（1.3.4 源码分支推荐）：**不带参数执行批量压缩。原 `/subagent-compact all` 和 `/subagent-compact --all` 执行相同批量操作，继续保留；v1.3.3 安装仍使用这两个入口。
+- **`/subagent-compact-all`** 是 v1.3.4 新增的无参数批量压缩命令。原 `/subagent-compact all` 和 `/subagent-compact --all` 仍可执行相同操作，v1.3.3 也支持这两个入口。
 
 批量压缩读取一次目录快照，同时启动所有目标的压缩尝试。live 成员直接压缩；已结算的可续接成员等待宿主容量允许后恢复，每次获准恢复只发送一条唤醒消息。按目录顺序返回结果。已结算但不可续接或不可恢复的成员带原因记为 `skipped`；单项失败不会吞掉其他结果。快照之后创建的成员属于下一次运行。
 
@@ -104,6 +105,8 @@ compact_subagent({ "session_id": "<子智能体的session-id>" })
 
 ## 验证与测试
 
+v1.3.4 在隔离的 Harness **0.3.0-rc.1** 运行时通过 **131/131 项测试**。[已评审源码的 CI](https://github.com/08mamba24/dsh-subagent-compactor/actions/runs/48992213808) 还通过了 0.2.2-rc.1 至 rc.5 和 0.2.3-alpha.2 的测试。测试使用本地模拟模型，尚未验证 0.3.0-rc.1 的 Desktop 图形界面。
+
 [v1.3.3 合入后的 CI](https://github.com/08mamba24/dsh-subagent-compactor/actions/runs/43545680782) 在原版 Harness rc.1、rc.2 上各通过 **110/110 项测试**，零失败、零跳过，两套打包检查均通过。覆盖默认 8 槽下的 16 个 settled 成员及直接父级授权边界。此前的验证记录继续保留：1.2.0 预览时点 **46/46**、1.3.2 的 rc.1 基线 **92/92**，以及 v1.3.3 最后一项审查回归加入前各运行时的 **109/109**。
 
 历史隔离验收中，安装包自带 Web UI 成功压缩两个 live 子会话，从磁盘读回两份摘要，随后以两个原 ID 续接，并确认后续模型请求包含 checkpoint。
@@ -119,13 +122,13 @@ npm test
 
 rc.2 的所有单目标入口还需要 `sessionQuery` 与 `subagentCatalog` 投影来核对直接创建者；不能只靠同树关系授权。
 
-测试其他已提取的原版模块树：`node scripts/test-installed-runtime.mjs --modules /absolute/node_modules`。固定 runner 与 CI 覆盖 rc.1 至 rc.5，并检查所需 dsh 包精确版本一致；监控通过 `--candidate-version <精确版本>` 测试新发现的版本，无需先将其加入固定矩阵。这些模块级回归不代表新增原生 Electron 窗口验收。
+测试其他已提取的原版模块树可运行 `node scripts/test-installed-runtime.mjs --modules /absolute/node_modules`。运行器检查所需 dsh 包的精确版本是否一致。巡检通过 `--candidate-version <精确版本>` 测试新发现的版本，无需先将其加入固定矩阵。
 
 五份受跟踪测试使用固定版本的原版运行时包、隔离临时存储和本地模拟模型服务，不发送外部模型请求。
 
 ## 上游兼容性监控
 
-当前源码候选还适配了命令公开导入和 alpha.1+ 的 DeepSeek auth 测试组合。CI 保留 rc.1–rc.5，并在 `test/host-locks/0.2.3-alpha.2` 增加独立锁定的 **0.2.3-alpha.2** 宿主树。alpha.2 测试要求 Node `^24.22.3 || >=26.13.1`，CI 使用 24.22.3；源码改动不代表已更新安装或完成 Desktop GUI 验收。
+CI 覆盖 0.2.2-rc.1 至 rc.5，并在 `test/host-locks/` 下分别锁定 **0.2.3-alpha.2** 和 **0.3.0-rc.1** 宿主依赖。alpha.2 测试要求 Node `^24.22.3 || >=26.13.1`，CI 使用 24.22.3。
 
 [`upstream-compat.yml`](.github/workflows/upstream-compat.yml) 可发现 `deepseek-ai/deepseek-harness` 官方近期 release 与 tag，包含 prerelease 和 RC，并只测试尚未记录的精确组合；draft release 会被排除。每份报告都会记录 Harness tag 及其精确 commit、本仓精确 SHA、解析后的依赖锁摘要和 runner 摘要，以及插件最新 `v*` 源码 tag 的名称与 commit 和入口探查实际读取到的宿主版本；用别的 tag 或宿主产生的报告不会当作本次入口证据复用，新增或移动源码 tag 会触发该组合重跑。
 

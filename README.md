@@ -4,9 +4,9 @@
 
 Manually compact the history of **direct subagents** from their parent session in DSH Desktop — children that are still live, and settled *continuable* children by resuming them first. The plugin uses each child's existing compaction engine and keeps the child usable on the same session ID.
 
-**Status: v1.3.3 merged and tagged on 2026-11-14.** It supports stock Harness **0.2.2-rc.1 and 0.2.2-rc.2** without changing Desktop application code. The previous 1.3.2 implementation is incompatible with rc.2; use v1.3.3 for either runtime.
+**Use v1.3.4 for Harness 0.3.0-rc.1.** This version uses the public command API. The previous v1.3.3 fails to load on that host because the `./brand` import is no longer available.
 
-The current source branch adds `/subagent-compact-all` for **unreleased 1.3.4**. This command is not in the `v1.3.3` tag; the installation sources below still point to published versions.
+Run `/subagent-compact-all` in the parent session to compact its direct children in one batch. No Desktop patch is needed.
 
 ## Install
 
@@ -14,11 +14,12 @@ Open **Plugins → Add plugin**, paste a Git source, and select **Install → En
 
 | Version | Git source |
 | --- | --- |
-| **Recommended: 1.3.3, rc.1 and rc.2** | `https://github.com/08mamba24/dsh-subagent-compactor.git#v1.3.3` |
+| **Recommended for Harness 0.3.0-rc.1 and 0.2.2-rc.1 through rc.5** | `https://github.com/08mamba24/dsh-subagent-compactor.git#v1.3.4` |
+| Previous version for Harness 0.2.2-rc.1 and 0.2.2-rc.2 | `https://github.com/08mamba24/dsh-subagent-compactor.git#v1.3.3` |
 | Published 1.0.1, single live-child compaction | `https://github.com/08mamba24/dsh-subagent-compactor.git#v1.0.1` |
-| Previous 1.3.2 source, rc.1 only | `https://github.com/08mamba24/dsh-subagent-compactor.git#20981ebade6a260bd4a497916b450baeebe5372d` |
+| Previous 1.3.2 source, Harness 0.2.2-rc.1 only | `https://github.com/08mamba24/dsh-subagent-compactor.git#20981ebade6a260bd4a497916b450baeebe5372d` |
 
-The `v1.3.3` tag pins the reviewed plugin code at [`7117d438`](https://github.com/08mamba24/dsh-subagent-compactor/commit/7117d438947f19fcc12abd374ce86746079031b9). Git installation is the distribution method; no npm package or GitHub Release is published. Tagging the source does not update an existing Desktop installation.
+Install from the [v1.3.4 Git tag](https://github.com/08mamba24/dsh-subagent-compactor/tree/v1.3.4). Publishing a tag does not update existing Desktop installations. This project distributes the plugin through Git and does not publish npm packages or GitHub Release assets.
 
 Confirm that `@local/dsh-subagent-compactor` is enabled and shows the intended version. After replacing an existing installation, fully quit and reopen Desktop to load the new command definition. If the same package was installed from a local directory, remove that installation source before adding the Git source.
 
@@ -37,7 +38,7 @@ Run commands in the parent session that created the children:
 
 - **`/subagent-compact` without an argument:** lists the parent's persisted direct-child catalog. Each entry is marked `live` or `persisted (not loaded)`. The list is an observation, not a reservation.
 - **`/subagent-compact <id>`:** compacts that direct child. A still-live child is compacted through its idle window (`waitForIdle: true` by default). A settled *continuable* child is resumed first — the plugin sends one real maintenance wake message, compacts at the resume edge, and the wake is answered by a normal turn afterwards. Children that cannot resume (one-shot, external, or unrestorable) return an explicit refusal such as `not-resumable`.
-- **`/subagent-compact-all` (recommended on the 1.3.4 source branch):** runs the batch with no arguments. The existing `/subagent-compact all` and `/subagent-compact --all` run the same batch and remain available, including on v1.3.3.
+- **`/subagent-compact-all`** runs the batch with no arguments in v1.3.4. The existing `/subagent-compact all` and `/subagent-compact --all` run the same batch and remain available, including on v1.3.3.
 
 The batch takes one catalog snapshot and starts all child attempts concurrently. Live children compact directly; settled continuable children wait for host capacity before resuming. Each admitted resume sends one wake message. Results retain catalog order. Settled non-continuable or unrestorable children are `skipped` with their reason; one child's failure does not hide the other results. Children created after the snapshot belong to the next run.
 
@@ -104,6 +105,8 @@ The old candidate combined cold compaction with a host maintenance patch. The 1.
 
 ## Validation and tests
 
+The v1.3.4 plugin passed **131/131 tests** on an isolated Harness **0.3.0-rc.1** runtime. [CI on the reviewed source](https://github.com/08mamba24/dsh-subagent-compactor/actions/runs/48992213808) also passed on Harness 0.2.2-rc.1 through rc.5 and 0.2.3-alpha.2. These tests use scripted models. Desktop GUI behavior on 0.3.0-rc.1 remains unverified.
+
 The [post-merge v1.3.3 CI run](https://github.com/08mamba24/dsh-subagent-compactor/actions/runs/43545680782) passed **110/110 tests on each of stock Harness rc.1 and rc.2**, with zero failures or skips and a successful package dry run for both. Coverage includes a 16-settled-child batch under the default eight-slot limit and direct-parent authorization. Earlier validation records remain available: **46/46** at the 1.2.0 preview point, **92/92** for 1.3.2 on rc.1, and **109/109** per runtime before the final v1.3.3 review regression was added.
 
 The historical isolated run of the application's bundled Web UI compacted two live children, read both summaries back from disk, continued both original IDs, and confirmed the checkpoints in subsequent model requests.
@@ -123,7 +126,7 @@ The five tracked suites use pinned stock runtime packages, isolated temporary st
 
 ## Upstream compatibility watch
 
-The source candidate also adapts the public command import and the alpha.1+ DeepSeek auth test composition. CI retains rc.1–rc.5 and adds separate locked **0.2.3-alpha.2** and **0.3.0-rc.1** host trees under `test/host-locks/`. Alpha.2 tests require Node `^24.22.3 || >=26.13.1`; CI uses 24.22.3. This source change does not update an installed plugin or establish Desktop GUI acceptance.
+CI covers 0.2.2-rc.1 through rc.5 and uses separate locked **0.2.3-alpha.2** and **0.3.0-rc.1** host trees under `test/host-locks/`. Alpha.2 tests require Node `^24.22.3 || >=26.13.1`. CI uses 24.22.3.
 
 [`upstream-compat.yml`](.github/workflows/upstream-compat.yml) can discover recent official `deepseek-ai/deepseek-harness` releases and tags, including prerelease and RC tags, then test only exact combinations that have not been recorded before. Draft releases are excluded. Every report records the Harness tag and tag commit, this repository's exact SHA, the resolved dependency-lock digest, and the runner digest. It also records the newest plugin `v*` source tag's name and commit and the host version the entrypoint probe actually read, so a report produced against a different tag or host is not reused as entrypoint evidence; a newly published or moved source tag runs the combination again.
 
